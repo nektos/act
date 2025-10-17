@@ -209,15 +209,15 @@ func gitHostHTTPRegex(host string) *regexp.Regexp {
 }
 
 // gitHostSSHRegex matches [git+]ssh://[user@]host[:port]/owner/repo,
-// git://host[:port]/owner/repo and [user@]host:owner/repo for exactly one of
-// hosts.
+// git://host[:port]/owner/repo and [user@]host:[/]owner/repo for exactly one
+// of hosts.
 func gitHostSSHRegex(hosts ...string) *regexp.Regexp {
 	quoted := make([]string, len(hosts))
 	for i, host := range hosts {
 		quoted[i] = regexp.QuoteMeta(host)
 	}
 	h := `(?:` + strings.Join(quoted, `|`) + `)`
-	return regexp.MustCompile(`^(?:(?:(?:git\+)?ssh|git)://(?:[^@/?#]+@)?` + h + `(?::\d+)?/|(?:[^@/:?#]+@)?` + h + `:)([^/]+)/([^/]+?)(?:\.git)?/?$`)
+	return regexp.MustCompile(`^(?:(?:(?:git\+)?ssh|git)://(?:[^@/?#]+@)?` + h + `(?::\d+)?/|(?:[^@/:?#]+@)?` + h + `:/?)([^/]+)/([^/]+?)(?:\.git)?/?$`)
 }
 
 func findGitSlug(url string, githubInstance string) (string, string, error) {
