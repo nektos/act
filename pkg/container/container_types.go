@@ -34,6 +34,10 @@ type NewContainerInput struct {
 	NetworkAliases  []string
 	ExposedPorts    nat.PortSet
 	PortBindings    nat.PortMap
+	// CgroupnsMode and Tmpfs are operator-controlled settings applied outside
+	// Options, so RestrictOptions does not check them.
+	CgroupnsMode string
+	Tmpfs        map[string]string
 }
 
 // UnsafeOptionsHint names the flag that lifts the restrictions on

@@ -106,3 +106,27 @@ func TestOperatorCapDropSurvivesOptions(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Empty(t, hc.CapAdd)
 }
+
+func TestRestrictedOptionsKeepOperatorHostConfig(t *testing.T) {
+	// Settings act applies itself (e.g. for --systemd) live on the base
+	// HostConfig, not in Options, so the restricted policy must not reject
+	// or drop them.
+	cr := &containerReference{input: &NewContainerInput{
+		Options:         "--cpus 2 --tmpfs /tmp",
+		RestrictOptions: true,
+		NetworkMode:     "act-network",
+	}}
+	_, hc, err := cr.mergeContainerConfigs(context.Background(), &container.Config{}, &container.HostConfig{
+		NetworkMode:  "act-network",
+		Privileged:   true,
+		CgroupnsMode: "host",
+		Tmpfs:        map[string]string{"/run": ""},
+		Binds:        []string{"/sys/fs/cgroup:/sys/fs/cgroup:rw"},
+	})
+	assert.NoError(t, err)
+	assert.True(t, hc.Privileged)
+	assert.Equal(t, container.CgroupnsMode("host"), hc.CgroupnsMode)
+	assert.Contains(t, hc.Tmpfs, "/run")
+	assert.Contains(t, hc.Tmpfs, "/tmp")
+	assert.Contains(t, hc.Binds, "/sys/fs/cgroup:/sys/fs/cgroup:rw")
+}

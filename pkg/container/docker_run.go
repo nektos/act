@@ -480,6 +480,8 @@ func (cr *containerReference) create(capAdd []string, capDrop []string) common.E
 			Mounts:       mounts,
 			NetworkMode:  container.NetworkMode(input.NetworkMode),
 			Privileged:   input.Privileged,
+			CgroupnsMode: container.CgroupnsMode(input.CgroupnsMode),
+			Tmpfs:        input.Tmpfs,
 			UsernsMode:   container.UsernsMode(input.UsernsMode),
 			PortBindings: convertPortMap(input.PortBindings),
 		}
