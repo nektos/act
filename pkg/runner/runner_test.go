@@ -823,3 +823,102 @@ func TestRunMatrixWithUserDefinedInclusions(t *testing.T) {
 
 	tjfi.runTest(context.Background(), t, &Config{Matrix: matrix})
 }
+
+func TestMaxParallelExpression(t *testing.T) {
+	shardSkip(t)
+
+	workflowPath := filepath.Join(workdir, "max-parallel-expression")
+	eventPath := filepath.Join(workflowPath, "event.json")
+
+	planner, err := model.NewWorkflowPlanner(workflowPath, true, false)
+	assert.NoError(t, err)
+	plan, err := planner.PlanEvent("push")
+	assert.NoError(t, err)
+	assert.NotNil(t, plan)
+
+	runnerConfig := &Config{
+		Workdir:        workdir,
+		EventName:      "push",
+		EventPath:      eventPath,
+		Platforms:      map[string]string{"ubuntu-latest": "-self-hosted"},
+		Vars:           map[string]string{"MAX_PARALLEL": "1"},
+		Secrets:        secrets,
+		GitHubInstance: "github.com",
+	}
+	runner, err := New(runnerConfig)
+	assert.NoError(t, err)
+
+	eventJob := maxParallelJob(t, plan, "event")
+	varsJob := maxParallelJob(t, plan, "vars")
+	eventExpr := eventJob.Strategy.MaxParallelString
+	varsExpr := varsJob.Strategy.MaxParallelString
+
+	assert.Equal(t, "${{ github.event.act && 1 || 4 }}", eventExpr)
+	assert.Equal(t, "${{ vars.MAX_PARALLEL }}", varsExpr)
+
+	executor := runner.NewPlanExecutor(plan)
+
+	// first run
+	err = executor(context.Background())
+	assert.NoError(t, err)
+	assert.Equal(t, 1, eventJob.Strategy.MaxParallel)
+	assert.Equal(t, 1, varsJob.Strategy.MaxParallel)
+	assert.Equal(t, eventExpr, eventJob.Strategy.MaxParallelString)
+	assert.Equal(t, varsExpr, varsJob.Strategy.MaxParallelString)
+
+	// second run with changed var
+	runnerConfig.Vars["MAX_PARALLEL"] = "3"
+	err = executor(context.Background())
+	assert.NoError(t, err)
+	assert.Equal(t, 1, eventJob.Strategy.MaxParallel)
+	assert.Equal(t, 3, varsJob.Strategy.MaxParallel)
+	assert.Equal(t, eventExpr, eventJob.Strategy.MaxParallelString)
+	assert.Equal(t, varsExpr, varsJob.Strategy.MaxParallelString)
+}
+
+func TestMaxParallelInvalidExpression(t *testing.T) {
+	shardSkip(t)
+
+	workflowPath := filepath.Join(workdir, "max-parallel-invalid-expression")
+
+	planner, err := model.NewWorkflowPlanner(workflowPath, true, false)
+	assert.NoError(t, err)
+	plan, err := planner.PlanEvent("push")
+	assert.NoError(t, err)
+	assert.NotNil(t, plan)
+
+	runnerConfig := &Config{
+		Workdir:        workdir,
+		EventName:      "push",
+		Platforms:      map[string]string{"ubuntu-latest": "-self-hosted"},
+		Secrets:        secrets,
+		GitHubInstance: "github.com",
+	}
+	runner, err := New(runnerConfig)
+	assert.NoError(t, err)
+
+	job := maxParallelJob(t, plan, "invalid")
+	expr := job.Strategy.MaxParallelString
+	assert.Equal(t, "${{ fromJSON('invalid') }}", expr)
+
+	err = runner.NewPlanExecutor(plan)(context.Background())
+	assert.NoError(t, err)
+	assert.Equal(t, 0, job.Strategy.MaxParallel)
+	assert.Equal(t, expr, job.Strategy.MaxParallelString)
+}
+
+func maxParallelJob(t *testing.T, plan *model.Plan, jobID string) *model.Job {
+	t.Helper()
+	for _, stage := range plan.Stages {
+		for _, run := range stage.Runs {
+			if run.JobID == jobID {
+				job := run.Job()
+				assert.NotNil(t, job)
+				assert.NotNil(t, job.Strategy)
+				return job
+			}
+		}
+	}
+	t.Fatalf("job %q not found in plan", jobID)
+	return nil
+}
