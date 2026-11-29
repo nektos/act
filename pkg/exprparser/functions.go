@@ -1,6 +1,7 @@
 package exprparser
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -157,12 +158,15 @@ func (impl *interperterImpl) toJSON(value reflect.Value) (string, error) {
 		return "null", nil
 	}
 
-	json, err := json.MarshalIndent(value.Interface(), "", "  ")
-	if err != nil {
+	var output bytes.Buffer
+	encoder := json.NewEncoder(&output)
+	encoder.SetEscapeHTML(false)
+	encoder.SetIndent("", "  ")
+	if err := encoder.Encode(value.Interface()); err != nil {
 		return "", fmt.Errorf("Cannot convert value to JSON. Cause: %v", err)
 	}
 
-	return string(json), nil
+	return strings.TrimSuffix(output.String(), "\n"), nil
 }
 
 func (impl *interperterImpl) fromJSON(value reflect.Value) (interface{}, error) {

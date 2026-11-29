@@ -144,6 +144,8 @@ func TestFunctionToJSON(t *testing.T) {
 		name     string
 	}{
 		{"toJSON(env) }}", "{\n  \"key\": \"value\"\n}", "toJSON"},
+		{`toJSON(fromJSON('{"value":"<a> & <b>"}'))`, "{\n  \"value\": \"<a> & <b>\"\n}", "toJSON-html-characters"},
+		{`toJSON(fromJSON('{"value":"\\u003c"}'))`, "{\n  \"value\": \"\\\\u003c\"\n}", "toJSON-literal-unicode-escape"},
 		{"toJSON(null)", "null", "toJSON-null"},
 	}
 
