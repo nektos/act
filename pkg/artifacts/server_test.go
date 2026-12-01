@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 	"github.com/julienschmidt/httprouter"
 	log "github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/nektos/act/pkg/model"
 	"github.com/nektos/act/pkg/runner"
@@ -327,6 +329,81 @@ func TestArtifactWorkflowParses(t *testing.T) {
 	defer workflow.Close()
 	_, err = model.ReadWorkflow(workflow, false)
 	assert.NoError(t, err)
+}
+
+func TestCreateArtifactV4IgnoresUnknownFields(t *testing.T) {
+	assert := assert.New(t)
+
+	var memfs = fstest.MapFS(map[string]*fstest.MapFile{})
+
+	router := httprouter.New()
+	RoutesV4(router, "artifact/server/path", writeMapFS{memfs}, memfs)
+
+	// `mime_type` is sent by @actions/upload-artifact v7+ but isn't part of
+	// act's vendored protobuf. The server must ignore it instead of failing
+	// the upload with `unknown field "mime_type"`.
+	body := `{"workflow_run_backend_id":"1","workflow_job_run_backend_id":"1","name":"test","version":4,"mime_type":"application/zip"}`
+	req, _ := http.NewRequest("POST", "http://localhost"+path.Join(ArtifactV4RouteBase, "CreateArtifact"), strings.NewReader(body))
+	rr := httptest.NewRecorder()
+
+	router.ServeHTTP(rr, req)
+
+	assert.Equal(http.StatusOK, rr.Code)
+
+	response := CreateArtifactResponse{}
+	err := json.Unmarshal(rr.Body.Bytes(), &response)
+	assert.Nil(err)
+	assert.True(response.Ok)
+}
+
+func TestUploadArtifactV4AcceptsUnpaddedSignature(t *testing.T) {
+	var memfs = fstest.MapFS(map[string]*fstest.MapFile{})
+	route := &artifactV4Routes{
+		fs:         writeMapFS{memfs},
+		rfs:        memfs,
+		baseDir:    "artifact/server/path",
+		prefix:     ArtifactV4RouteBase,
+		signingKey: newSigningKey(),
+		AppURL:     "localhost",
+	}
+
+	// The Azure storage SDK in @actions/upload-artifact v7+ strips the `=`
+	// base64 padding from the `sig` query value when it re-serializes the URL
+	// to append comp/blockid. v4-era clients keep the padding. Both must be
+	// accepted, and a changed signature must still be rejected.
+	for _, tc := range []struct {
+		name   string
+		sig    func(string) string
+		status int
+	}{
+		{"padded", func(s string) string { return s }, http.StatusCreated},
+		{"unpadded", func(s string) string { return strings.TrimRight(s, "=") }, http.StatusCreated},
+		{"tampered unpadded", func(s string) string {
+			// Change the first character: all its bits are signature data, unlike
+			// the last one, whose low bits are padding the decoder ignores.
+			s = strings.TrimRight(s, "=")
+			first := "A"
+			if s[0] == 'A' {
+				first = "B"
+			}
+			return first + s[1:]
+		}, http.StatusUnauthorized},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parsed, err := url.Parse(route.buildArtifactURL("localhost", "UploadArtifact", "test", 1))
+			require.NoError(t, err)
+			q := parsed.Query()
+			require.True(t, strings.HasSuffix(q.Get("sig"), "="), "signature is expected to carry padding")
+			q.Set("sig", tc.sig(q.Get("sig")))
+			q.Set("comp", "block")
+			parsed.RawQuery = q.Encode()
+
+			rr := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPut, parsed.String(), strings.NewReader("content"))
+			route.uploadArtifact(&ArtifactContext{Req: req, Resp: rr})
+			assert.Equal(t, tc.status, rr.Code)
+		})
+	}
 }
 
 func TestMkdirFsImplSafeResolve(t *testing.T) {
