@@ -1,12 +1,40 @@
 package cmd
 
 import (
+	"encoding/json"
 	"fmt"
+	"io"
 	"strconv"
 	"strings"
 
 	"github.com/nektos/act/pkg/model"
 )
+
+func printListJSON(w io.Writer, plan *model.Plan) error {
+	type job struct {
+		Stage        int      `json:"stage"`
+		JobID        string   `json:"jobId"`
+		JobName      string   `json:"jobName"`
+		WorkflowName string   `json:"workflowName"`
+		WorkflowFile string   `json:"workflowFile"`
+		Events       []string `json:"events"`
+	}
+
+	jobs := []job{}
+	for i, stage := range plan.Stages {
+		for _, run := range stage.Runs {
+			jobs = append(jobs, job{
+				Stage:        i,
+				JobID:        run.JobID,
+				JobName:      run.String(),
+				WorkflowName: run.Workflow.Name,
+				WorkflowFile: run.Workflow.File,
+				Events:       run.Workflow.On(),
+			})
+		}
+	}
+	return json.NewEncoder(w).Encode(jobs)
+}
 
 func printList(plan *model.Plan) error {
 	type lineInfoDef struct {

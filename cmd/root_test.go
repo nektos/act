@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"path"
 	"runtime"
@@ -77,6 +78,33 @@ func TestRunPushJsonLogger(t *testing.T) {
 		jsonLogger:    true,
 	})(rootCmd, []string{"push"})
 	assert.NoError(t, err)
+}
+
+func TestListJobsJSON(t *testing.T) {
+	tests := []struct {
+		event string
+		want  string
+	}{
+		{"push", `[
+			{"stage":0,"jobId":"check","jobName":"check","workflowName":"basic","workflowFile":"push.yml","events":["push"]},
+			{"stage":1,"jobId":"build","jobName":"build","workflowName":"basic","workflowFile":"push.yml","events":["push"]},
+			{"stage":2,"jobId":"test","jobName":"test","workflowName":"basic","workflowFile":"push.yml","events":["push"]}
+		]`},
+		{"release", "[]"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.event, func(t *testing.T) {
+			input := &Input{}
+			ctx := context.Background()
+			cmd := createRootCommand(ctx, input, "")
+			var out bytes.Buffer
+			cmd.SetOut(&out)
+			err := cmd.ParseFlags([]string{"--list", "--json", "-W", "../pkg/runner/testdata/basic/push.yml"})
+			if assert.NoError(t, err) && assert.NoError(t, cmd.RunE(cmd, []string{tt.event})) {
+				assert.JSONEq(t, tt.want, out.String())
+			}
+		})
+	}
 }
 
 func TestFlags(t *testing.T) {
