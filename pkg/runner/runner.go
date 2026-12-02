@@ -11,6 +11,7 @@ import (
 	log "github.com/sirupsen/logrus"
 
 	"github.com/nektos/act/pkg/common"
+	"github.com/nektos/act/pkg/exprparser"
 	"github.com/nektos/act/pkg/model"
 )
 
@@ -158,27 +159,7 @@ func (runner *runnerImpl) NewPlanExecutor(plan *model.Plan) common.Executor {
 				// log.Debugf("Job.RawSecrets: %v", job.RawSecrets)
 				log.Debugf("Job.Result: %v", job.Result)
 
-				if job.Strategy != nil {
-					log.Debugf("Job.Strategy.FailFast: %v", job.Strategy.FailFast)
-					log.Debugf("Job.Strategy.MaxParallel: %v", job.Strategy.MaxParallel)
-					log.Debugf("Job.Strategy.FailFastString: %v", job.Strategy.FailFastString)
-					log.Debugf("Job.Strategy.MaxParallelString: %v", job.Strategy.MaxParallelString)
-					log.Debugf("Job.Strategy.RawMatrix: %v", job.Strategy.RawMatrix)
-
-					strategyRc := runner.newRunContext(ctx, run, nil)
-					if err := strategyRc.NewExpressionEvaluator(ctx).EvaluateYamlNode(ctx, &job.Strategy.RawMatrix); err != nil {
-						log.Errorf("Error while evaluating matrix: %v", err)
-					}
-				}
-
-				var matrixes []map[string]interface{}
-				if m, err := job.GetMatrixes(); err != nil {
-					log.Errorf("Error while get job's matrix: %v", err)
-				} else {
-					log.Debugf("Job Matrices: %v", m)
-					log.Debugf("Runner Matrices: %v", runner.config.Matrix)
-					matrixes = selectMatrixes(m, runner.config.Matrix)
-				}
+				matrixes := runner.evaluateJobMatrixes(ctx, run)
 				log.Debugf("Final matrix after applying user inclusions '%v'", matrixes)
 
 				maxParallel := 4
@@ -219,6 +200,39 @@ func (runner *runnerImpl) NewPlanExecutor(plan *model.Plan) common.Executor {
 	}
 
 	return common.NewPipelineExecutor(stagePipeline...).Then(handleFailure(plan))
+}
+
+func (runner *runnerImpl) evaluateJobMatrixes(ctx context.Context, run *model.Run) []map[string]interface{} {
+	job := run.Job()
+	if job.Strategy != nil {
+		log.Debugf("Job.Strategy.FailFast: %v", job.Strategy.FailFast)
+		log.Debugf("Job.Strategy.MaxParallel: %v", job.Strategy.MaxParallel)
+		log.Debugf("Job.Strategy.FailFastString: %v", job.Strategy.FailFastString)
+		log.Debugf("Job.Strategy.MaxParallelString: %v", job.Strategy.MaxParallelString)
+		log.Debugf("Job.Strategy.RawMatrix: %v", job.Strategy.RawMatrix)
+
+		strategyRc := runner.newRunContext(ctx, run, nil)
+		// Evaluate job-level `if` before strategy.matrix; skipped or errored jobs
+		// must not evaluate or expand the matrix and fall through to rc.isEnabled.
+		runJob, err := EvalBool(ctx, strategyRc.ExprEval, job.If.Value, exprparser.DefaultStatusCheckSuccess)
+		if err != nil || !runJob {
+			return []map[string]interface{}{{}}
+		}
+
+		if err := strategyRc.NewExpressionEvaluator(ctx).EvaluateYamlNode(ctx, &job.Strategy.RawMatrix); err != nil {
+			log.Errorf("Error while evaluating matrix: %v", err)
+		}
+	}
+
+	var matrixes []map[string]interface{}
+	if m, err := job.GetMatrixes(); err != nil {
+		log.Errorf("Error while get job's matrix: %v", err)
+	} else {
+		log.Debugf("Job Matrices: %v", m)
+		log.Debugf("Runner Matrices: %v", runner.config.Matrix)
+		matrixes = selectMatrixes(m, runner.config.Matrix)
+	}
+	return matrixes
 }
 
 func handleFailure(plan *model.Plan) common.Executor {
