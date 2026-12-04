@@ -58,6 +58,36 @@ type RunContext struct {
 	nodeToolFullPath    string
 }
 
+func serviceEnvAndPorts(ctx context.Context, evaluator ExpressionEvaluator, spec *model.ContainerSpec) (map[string]string, []string, error) {
+	env := make(map[string]string, len(spec.Env))
+	for name, value := range spec.Env {
+		env[name] = evaluator.Interpolate(ctx, value)
+	}
+	ports := make([]string, 0, len(spec.Ports))
+	for _, value := range spec.Ports {
+		ports = append(ports, evaluator.Interpolate(ctx, value))
+	}
+	if spec.EnvExpression.Kind != 0 {
+		value := spec.EnvExpression
+		if err := evaluator.EvaluateYamlNode(ctx, &value); err != nil {
+			return nil, nil, fmt.Errorf("evaluate env: %w", err)
+		}
+		if err := value.Decode(&env); err != nil {
+			return nil, nil, fmt.Errorf("decode env: %w", err)
+		}
+	}
+	if spec.PortsExpression.Kind != 0 {
+		value := spec.PortsExpression
+		if err := evaluator.EvaluateYamlNode(ctx, &value); err != nil {
+			return nil, nil, fmt.Errorf("evaluate ports: %w", err)
+		}
+		if err := value.Decode(&ports); err != nil {
+			return nil, nil, fmt.Errorf("decode ports: %w", err)
+		}
+	}
+	return env, ports, nil
+}
+
 func (rc *RunContext) AddMask(mask string) {
 	rc.Masks = append(rc.Masks, mask)
 }
@@ -299,10 +329,9 @@ func (rc *RunContext) startJobContainer() common.Executor {
 
 		// add service containers
 		for serviceID, spec := range rc.Run.Job().Services {
-			// interpolate env
-			interpolatedEnvs := make(map[string]string, len(spec.Env))
-			for k, v := range spec.Env {
-				interpolatedEnvs[k] = rc.ExprEval.Interpolate(ctx, v)
+			interpolatedEnvs, interpolatedPorts, err := serviceEnvAndPorts(ctx, rc.ExprEval, spec)
+			if err != nil {
+				return fmt.Errorf("resolve service %s: %w", serviceID, err)
 			}
 			envs := make([]string, 0, len(interpolatedEnvs))
 			for k, v := range interpolatedEnvs {
@@ -319,10 +348,6 @@ func (rc *RunContext) startJobContainer() common.Executor {
 			}
 			serviceBinds, serviceMounts := rc.GetServiceBindsAndMounts(interpolatedVolumes)
 
-			interpolatedPorts := make([]string, 0, len(spec.Ports))
-			for _, port := range spec.Ports {
-				interpolatedPorts = append(interpolatedPorts, rc.ExprEval.Interpolate(ctx, port))
-			}
 			exposedPorts, portBindings, err := nat.ParsePortSpecs(interpolatedPorts)
 			if err != nil {
 				return fmt.Errorf("failed to parse service %s ports: %w", serviceID, err)

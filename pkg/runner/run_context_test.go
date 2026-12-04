@@ -782,3 +782,48 @@ func TestIsHostEnvUsesSharedPlatformCheck(t *testing.T) {
 		})
 	}
 }
+
+func TestServiceEnvAndPorts(t *testing.T) {
+	const workflow = `on: push
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      dynamic:
+        image: redis
+        env: ${{ matrix.serviceEnv }}
+        ports: ${{ matrix.servicePorts }}
+      literal:
+        image: redis
+        env:
+          MODE: ${{ matrix.mode }}
+        ports:
+          - ${{ matrix.port }}
+    steps:
+      - run: echo ok
+`
+	wf, err := model.ReadWorkflow(strings.NewReader(workflow), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	rc := &RunContext{
+		Config: &Config{}, Run: &model.Run{JobID: "test", Workflow: wf},
+		Matrix: map[string]interface{}{
+			"serviceEnv":   map[string]string{"MODE": "test"},
+			"servicePorts": []string{"16379:6379"},
+			"mode":         "test", "port": "16379:6379",
+		},
+	}
+	for _, name := range []string{"dynamic", "literal"} {
+		t.Run(name, func(t *testing.T) {
+			env, ports, err := serviceEnvAndPorts(ctx, rc.NewExpressionEvaluator(ctx), rc.Run.Job().Services[name])
+			assert.NoError(t, err)
+			assert.Equal(t, map[string]string{"MODE": "test"}, env)
+			assert.Equal(t, []string{"16379:6379"}, ports)
+		})
+	}
+	rc.Matrix["servicePorts"] = "6379"
+	_, _, err = serviceEnvAndPorts(ctx, rc.NewExpressionEvaluator(ctx), rc.Run.Job().Services["dynamic"])
+	assert.ErrorContains(t, err, "ports")
+}
