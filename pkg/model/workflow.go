@@ -553,16 +553,46 @@ func (j *Job) Type() (JobType, error) {
 
 // ContainerSpec is the specification of the container to use for the job
 type ContainerSpec struct {
-	Image       string            `yaml:"image"`
-	Env         map[string]string `yaml:"env"`
-	Ports       []string          `yaml:"ports"`
-	Volumes     []string          `yaml:"volumes"`
-	Options     string            `yaml:"options"`
-	Credentials map[string]string `yaml:"credentials"`
-	Entrypoint  string
-	Args        string
-	Name        string
-	Reuse       bool
+	Image           string            `yaml:"image"`
+	Env             map[string]string `yaml:"env"`
+	Ports           []string          `yaml:"ports"`
+	Volumes         []string          `yaml:"volumes"`
+	Options         string            `yaml:"options"`
+	Credentials     map[string]string `yaml:"credentials"`
+	Entrypoint      string
+	Args            string
+	Name            string
+	Reuse           bool
+	EnvExpression   yaml.Node `yaml:"-"`
+	PortsExpression yaml.Node `yaml:"-"`
+}
+
+// UnmarshalYAML preserves expressions for service env and ports until a matrix
+// job is evaluated, while decoding literal values into the existing fields.
+func (c *ContainerSpec) UnmarshalYAML(node *yaml.Node) error {
+	type plainContainerSpec ContainerSpec
+	if node.Kind != yaml.MappingNode {
+		return node.Decode((*plainContainerSpec)(c))
+	}
+	mapping := *node
+	mapping.Content = append([]*yaml.Node(nil), node.Content...)
+	for i := 0; i < len(mapping.Content); i += 2 {
+		value := mapping.Content[i+1]
+		expression := strings.TrimSpace(value.Value)
+		if value.Kind != yaml.ScalarNode || !strings.HasPrefix(expression, "${{") || !strings.HasSuffix(expression, "}}") {
+			continue
+		}
+		switch mapping.Content[i].Value {
+		case "env":
+			c.EnvExpression = *value
+		case "ports":
+			c.PortsExpression = *value
+		default:
+			continue
+		}
+		mapping.Content[i+1] = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!null"}
+	}
+	return mapping.Decode((*plainContainerSpec)(c))
 }
 
 // Step is the structure of one step in a job
