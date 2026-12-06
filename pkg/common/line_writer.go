@@ -20,6 +20,18 @@ func NewLineWriter(handlers ...LineHandler) io.Writer {
 	return w
 }
 
+// FlushLineWriter emits the remaining output from a writer created by NewLineWriter.
+func FlushLineWriter(w io.Writer) {
+	lw, ok := w.(*lineWriter)
+	if !ok || lw.buffer.Len() == 0 {
+		return
+	}
+
+	line := lw.buffer.String()
+	lw.buffer.Reset()
+	lw.handleLine(line)
+}
+
 func (lw *lineWriter) Write(p []byte) (n int, err error) {
 	pBuf := bytes.NewBuffer(p)
 	written := 0
@@ -28,8 +40,7 @@ func (lw *lineWriter) Write(p []byte) (n int, err error) {
 		w, _ := lw.buffer.WriteString(line)
 		written += w
 		if err == nil {
-			lw.handleLine(lw.buffer.String())
-			lw.buffer.Reset()
+			FlushLineWriter(lw)
 		} else if err == io.EOF {
 			break
 		} else {

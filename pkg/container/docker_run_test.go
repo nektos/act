@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"net"
@@ -11,10 +12,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/moby/moby/api/pkg/stdcopy"
 	"github.com/moby/moby/client"
 	"github.com/nektos/act/pkg/common"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 )
 
 func TestDocker(t *testing.T) {
@@ -177,6 +180,48 @@ func TestDockerExecFailure(t *testing.T) {
 
 	conn.AssertExpectations(t)
 	cli.AssertExpectations(t)
+}
+
+func TestDockerExecPreservesFinalLine(t *testing.T) {
+	t.Setenv("NORAW", "")
+
+	tests := []struct {
+		name     string
+		stream   stdcopy.StdType
+		terminal bool
+		chunks   []string
+	}{
+		{name: "stdout_with_newline", stream: stdcopy.Stdout, chunks: []string{"stdout\n"}},
+		{name: "stderr_with_newline", stream: stdcopy.Stderr, chunks: []string{"stderr\n"}},
+		{name: "stdout_without_newline", stream: stdcopy.Stdout, chunks: []string{"first line\n", "final ", "stdout"}},
+		{name: "stderr_without_newline", stream: stdcopy.Stderr, chunks: []string{"final ", "stderr"}},
+		{name: "tty_without_newline", terminal: true, chunks: []string{"terminal output"}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var input bytes.Buffer
+			for _, chunk := range test.chunks {
+				if !test.terminal {
+					var header [8]byte
+					header[0] = byte(test.stream)
+					binary.BigEndian.PutUint32(header[4:], uint32(len(chunk)))
+					input.Write(header[:])
+				}
+				input.WriteString(chunk)
+			}
+
+			var logged strings.Builder
+			writer := common.NewLineWriter(func(line string) bool {
+				logged.WriteString(line)
+				return true
+			})
+			cr := &containerReference{input: &NewContainerInput{Stdout: writer, Stderr: writer}}
+			response := client.HijackedResponse{Reader: bufio.NewReader(&input)}
+
+			require.NoError(t, cr.waitForCommand(t.Context(), test.terminal, response))
+			assert.Equal(t, strings.Join(test.chunks, ""), logged.String())
+		})
+	}
 }
 
 func TestDockerCopyTarStream(t *testing.T) {

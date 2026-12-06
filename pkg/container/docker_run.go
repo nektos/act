@@ -679,23 +679,23 @@ func (cr *containerReference) tryReadGID() common.Executor {
 func (cr *containerReference) waitForCommand(ctx context.Context, isTerminal bool, resp client.HijackedResponse) error {
 	logger := common.Logger(ctx)
 
+	outWriter := cr.input.Stdout
+	if outWriter == nil {
+		outWriter = os.Stdout
+	}
+	errWriter := cr.input.Stderr
+	if errWriter == nil {
+		errWriter = os.Stderr
+	}
+	multiplexed := !isTerminal || os.Getenv("NORAW") != ""
+
 	// Buffer the result so a cancelled caller does not leave this goroutine
 	// blocked forever on send after the hijacked connection is closed.
 	cmdResponse := make(chan error, 1)
 
 	go func() {
-		var outWriter io.Writer
-		outWriter = cr.input.Stdout
-		if outWriter == nil {
-			outWriter = os.Stdout
-		}
-		errWriter := cr.input.Stderr
-		if errWriter == nil {
-			errWriter = os.Stderr
-		}
-
 		var err error
-		if !isTerminal || os.Getenv("NORAW") != "" {
+		if multiplexed {
 			_, err = stdcopy.StdCopy(outWriter, errWriter, resp.Reader)
 		} else {
 			_, err = io.Copy(outWriter, resp.Reader)
@@ -717,8 +717,13 @@ func (cr *containerReference) waitForCommand(ctx context.Context, isTerminal boo
 	case err := <-cmdResponse:
 		if err != nil {
 			logger.Error(err)
+			return nil
 		}
 
+		common.FlushLineWriter(outWriter)
+		if multiplexed {
+			common.FlushLineWriter(errWriter)
+		}
 		return nil
 	}
 }
