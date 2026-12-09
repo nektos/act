@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 
@@ -19,6 +21,7 @@ import (
 
 	log "github.com/sirupsen/logrus"
 	assert "github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
 	yaml "gopkg.in/yaml.v3"
 )
 
@@ -779,6 +782,40 @@ func TestIsHostEnvUsesSharedPlatformCheck(t *testing.T) {
 			} else {
 				assert.True(t, common.IsHostPlatform(tc.image))
 			}
+		})
+	}
+}
+
+func TestWaitForSystemdBoot(t *testing.T) {
+	defer func(d time.Duration) { systemdBootTimeout = d }(systemdBootTimeout)
+	systemdBootTimeout = 20 * time.Millisecond
+
+	for _, tt := range []struct {
+		name    string
+		systemd bool
+		exec    func(context.Context) error
+		wantErr string
+	}{
+		{name: "disabled", systemd: false},
+		{name: "booted", systemd: true, exec: func(context.Context) error { return nil }},
+		{name: "exec fails", systemd: true, exec: func(context.Context) error { return errors.New("exitcode '127': command not found") },
+			wantErr: "failed to wait for systemd to boot in the job container: exitcode '127'"},
+		{name: "never boots", systemd: true, exec: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() },
+			wantErr: "did not reach the running or degraded state within 20ms"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cm := &containerMock{}
+			if tt.exec != nil {
+				cm.On("Exec", mock.Anything, map[string]string{}, "", "").Return(tt.exec)
+			}
+			rc := &RunContext{Config: &Config{Systemd: tt.systemd}, JobContainer: cm}
+			err := rc.waitForSystemdBoot()(context.Background())
+			if tt.wantErr == "" {
+				assert.NoError(t, err)
+			} else {
+				assert.ErrorContains(t, err, tt.wantErr)
+			}
+			cm.AssertExpectations(t)
 		})
 	}
 }

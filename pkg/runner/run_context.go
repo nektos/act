@@ -467,6 +467,10 @@ func (rc *RunContext) applySystemd(input *container.NewContainerInput) {
 	input.Tmpfs = map[string]string{"/run": ""}
 }
 
+// systemdBootTimeout bounds how long act waits for systemd in the job
+// container to finish booting before failing the job.
+var systemdBootTimeout = 2 * time.Minute
+
 // waitForSystemdBoot blocks until systemd finishes its startup jobs. Without
 // this, files act copies into the container right after Start (e.g. step
 // scripts under /var/run/act) can be shadowed once systemd mounts its own
@@ -476,20 +480,27 @@ func (rc *RunContext) waitForSystemdBoot() common.Executor {
 		if !rc.Config.Systemd {
 			return nil
 		}
-		// Immediately after Start, systemd may not have created its private
-		// D-Bus socket yet, so the first is-system-running call can fail
-		// with "Failed to connect to bus" rather than actually waiting.
-		// Retry until it connects (empty stdout means it never connected);
-		// once connected, --wait blocks until a final state is reached, and
-		// "degraded" (e.g. no network-online.target) is an expected final
-		// state, not a reason to keep retrying or fail the job.
-		_ = rc.JobContainer.Exec([]string{"bash", "-c",
-			`for i in $(seq 1 60); do
-				state=$(systemctl is-system-running --wait 2>/dev/null)
-				[ -n "$state" ] && exit 0
+		waitCtx, cancel := context.WithTimeout(ctx, systemdBootTimeout)
+		defer cancel()
+		// Poll instead of using --wait: --wait blocks for as long as a boot
+		// job stays unfinished, and right after Start it can fail with
+		// "Failed to connect to bus" before systemd's D-Bus socket exists.
+		// Only running and degraded mean boot has finished; degraded (e.g. no
+		// network-online.target) is expected in containers. Every other
+		// state (initializing, starting, offline, unknown, ...) is retried.
+		err := rc.JobContainer.Exec([]string{"sh", "-c", `while :; do
+				case "$(systemctl is-system-running 2>/dev/null)" in
+					running|degraded) exit 0 ;;
+				esac
 				sleep 0.5
 			done`,
-		}, map[string]string{}, "", "")(ctx)
+		}, map[string]string{}, "", "")(waitCtx)
+		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+			return fmt.Errorf("systemd in the job container did not reach the running or degraded state within %s", systemdBootTimeout)
+		}
+		if err != nil {
+			return fmt.Errorf("failed to wait for systemd to boot in the job container: %w", err)
+		}
 		return nil
 	}
 }
