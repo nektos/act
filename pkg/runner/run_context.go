@@ -503,7 +503,7 @@ func (rc *RunContext) waitForSystemdBoot() common.Executor {
 			exit 1`, int(systemdBootTimeout.Seconds())),
 		}, map[string]string{}, "", "")(waitCtx)
 		if err != nil && ctx.Err() == nil && time.Since(start) >= systemdBootTimeout {
-			return fmt.Errorf("systemd in the job container did not reach the running or degraded state within %s", systemdBootTimeout)
+			return fmt.Errorf("systemd in the job container did not reach the running or degraded state within %s: %w", systemdBootTimeout, err)
 		}
 		if err != nil {
 			return fmt.Errorf("failed to wait for systemd to boot in the job container: %w", err)

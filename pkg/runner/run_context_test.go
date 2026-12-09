@@ -803,7 +803,7 @@ func TestWaitForSystemdBoot(t *testing.T) {
 		{name: "loop times out", systemd: true, exec: func(context.Context) error {
 			time.Sleep(30 * time.Millisecond)
 			return errors.New("exitcode '1': failure")
-		}, wantErr: "did not reach the running or degraded state within 20ms"},
+		}, wantErr: "did not reach the running or degraded state within 20ms: exitcode '1': failure"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			cm := &containerMock{}
