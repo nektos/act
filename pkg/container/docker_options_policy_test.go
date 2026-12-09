@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/mount"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -105,4 +106,46 @@ func TestOperatorCapDropSurvivesOptions(t *testing.T) {
 	_, hc, err = mergeOptions(t, "--cap-add CAP_NET_RAW", false, []string{"ALL"})
 	assert.NoError(t, err)
 	assert.Empty(t, hc.CapAdd)
+}
+
+func TestRestrictedOptionsKeepOperatorHostConfig(t *testing.T) {
+	// Settings act applies itself (e.g. for --systemd) live on the base
+	// HostConfig, not in Options, so the restricted policy must not reject
+	// or drop them.
+	cr := &containerReference{input: &NewContainerInput{
+		Options:         "--cpus 2 --tmpfs /tmp",
+		RestrictOptions: true,
+		NetworkMode:     "act-network",
+	}}
+	_, hc, err := cr.mergeContainerConfigs(context.Background(), &container.Config{}, &container.HostConfig{
+		NetworkMode:  "act-network",
+		Privileged:   true,
+		CgroupnsMode: "host",
+		Tmpfs:        map[string]string{"/run": ""},
+		Binds:        []string{"/sys/fs/cgroup:/sys/fs/cgroup:rw"},
+	})
+	assert.NoError(t, err)
+	assert.True(t, hc.Privileged)
+	assert.Equal(t, container.CgroupnsMode("host"), hc.CgroupnsMode)
+	assert.Contains(t, hc.Tmpfs, "/run")
+	assert.Contains(t, hc.Tmpfs, "/tmp")
+	assert.Contains(t, hc.Binds, "/sys/fs/cgroup:/sys/fs/cgroup:rw")
+}
+
+func TestDropOccupiedTmpfs(t *testing.T) {
+	hc := &container.HostConfig{
+		Tmpfs:  map[string]string{"/run": "exec", "/tmp": "exec", "/scratch": ""},
+		Binds:  []string{"/srv/scratch:/tmp:rw", "/var/run/docker.sock:/var/run/docker.sock"},
+		Mounts: []mount.Mount{{Type: mount.TypeVolume, Source: "v", Target: "/run"}},
+	}
+	// /scratch is not act's own, so it is left for Docker to report.
+	dropOccupiedTmpfs(hc, map[string]string{"/run": "exec", "/tmp": "exec"})
+	assert.Equal(t, map[string]string{"/scratch": ""}, hc.Tmpfs)
+
+	hc = &container.HostConfig{
+		Tmpfs: map[string]string{"/tmp": "exec"},
+		Binds: []string{"/home/u/proj:/tmp/proj"},
+	}
+	dropOccupiedTmpfs(hc, map[string]string{"/tmp": "exec"})
+	assert.Equal(t, map[string]string{"/tmp": "exec"}, hc.Tmpfs, "a mount below /tmp keeps the tmpfs")
 }

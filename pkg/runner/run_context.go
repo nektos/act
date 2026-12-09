@@ -398,7 +398,7 @@ func (rc *RunContext) startJobContainer() common.Executor {
 			jobContainerNetwork = "host"
 		}
 
-		rc.JobContainer = container.NewContainer(&container.NewContainerInput{
+		jobContainerInput := &container.NewContainerInput{
 			Cmd:             nil,
 			Entrypoint:      []string{"tail", "-f", "/dev/null"},
 			WorkingDir:      ext.ToContainerPath(rc.Config.Workdir),
@@ -418,7 +418,9 @@ func (rc *RunContext) startJobContainer() common.Executor {
 			Platform:        rc.Config.ContainerArchitecture,
 			Options:         rc.options(ctx),
 			RestrictOptions: restrictJobOptions,
-		})
+		}
+		rc.applySystemd(jobContainerInput)
+		rc.JobContainer = container.NewContainer(jobContainerInput)
 		if rc.JobContainer == nil {
 			return errors.New("Failed to create job container")
 		}
@@ -431,6 +433,7 @@ func (rc *RunContext) startJobContainer() common.Executor {
 			rc.startServiceContainers(networkName),
 			rc.JobContainer.Create(rc.Config.ContainerCapAdd, rc.Config.ContainerCapDrop),
 			rc.JobContainer.Start(false),
+			rc.waitForSystemdBoot(),
 			rc.JobContainer.Copy(rc.JobContainer.GetActPath()+"/", &container.FileEntry{
 				Name: "workflow/event.json",
 				Mode: 0o644,
@@ -442,6 +445,75 @@ func (rc *RunContext) startJobContainer() common.Executor {
 			}),
 			rc.waitForServiceContainers(),
 		)(ctx)
+	}
+}
+
+// applySystemd adjusts the job container to boot systemd when --systemd is
+// set. systemd needs to run as PID 1, plus privileged mode and its own cgroup
+// namespace/mount to manage services (e.g. via systemctl). /run and /tmp are
+// pre-mounted as tmpfs so systemd finds them already mounted and skips its own
+// mounts (including tmp.mount, enabled in some images), which would otherwise
+// shadow act's mounts below them: the volume at /var/run/act (act's ActPath)
+// and the workspace when the project lives under /tmp. Docker mounts the
+// tmpfs before the deeper mounts, so those stay visible on top of it. Docker
+// mounts a tmpfs noexec by default; exec keeps binaries placed in /tmp
+// (RUNNER_TEMP) runnable, as they would be on systemd's own mounts.
+// These settings come from the operator, so they are set
+// outside Options and are not checked by RestrictOptions, which only polices
+// workflow-supplied container options.
+func (rc *RunContext) applySystemd(input *container.NewContainerInput) {
+	if !rc.Config.Systemd {
+		return
+	}
+	input.Entrypoint = []string{"/sbin/init"}
+	input.Privileged = true
+	input.CgroupnsMode = "host"
+	input.Binds = append(input.Binds, "/sys/fs/cgroup:/sys/fs/cgroup:rw")
+	input.Tmpfs = map[string]string{"/run": "exec", "/tmp": "exec"}
+}
+
+// systemdBootTimeout bounds how long act waits for systemd in the job
+// container to finish booting before failing the job.
+var systemdBootTimeout = 2 * time.Minute
+
+// waitForSystemdBoot blocks until systemd finishes its startup jobs. Without
+// this, files act copies into the container right after Start (e.g. step
+// scripts under /var/run/act) can be shadowed once systemd mounts its own
+// tmpfs over /run during boot.
+func (rc *RunContext) waitForSystemdBoot() common.Executor {
+	return func(ctx context.Context) error {
+		if !rc.Config.Systemd {
+			return nil
+		}
+		// The in-container loop enforces systemdBootTimeout; the context
+		// deadline is a backstop in case the exec itself hangs.
+		start := time.Now()
+		waitCtx, cancel := context.WithTimeout(ctx, systemdBootTimeout+10*time.Second)
+		defer cancel()
+		// Poll instead of using --wait: --wait blocks for as long as a boot
+		// job stays unfinished, and right after Start it can fail with
+		// "Failed to connect to bus" before systemd's D-Bus socket exists.
+		// Only running and degraded mean boot has finished; degraded (e.g. no
+		// network-online.target) is expected in containers. Every other
+		// state (initializing, starting, offline, unknown, ...) is retried.
+		// The loop has its own deadline because cancelling the exec from the
+		// host does not stop it, and a reused container would keep it running.
+		err := rc.JobContainer.Exec([]string{"sh", "-c", fmt.Sprintf(`end=$(($(date +%%s) + %d))
+			while [ "$(date +%%s)" -le "$end" ]; do
+				case "$(systemctl is-system-running 2>/dev/null)" in
+					running|degraded) exit 0 ;;
+				esac
+				sleep 0.5
+			done
+			exit 1`, int(systemdBootTimeout.Seconds())),
+		}, map[string]string{}, "", "")(waitCtx)
+		if err != nil && ctx.Err() == nil && time.Since(start) >= systemdBootTimeout {
+			return fmt.Errorf("systemd in the job container did not reach the running or degraded state within %s: %w", systemdBootTimeout, err)
+		}
+		if err != nil {
+			return fmt.Errorf("failed to wait for systemd to boot in the job container: %w", err)
+		}
+		return nil
 	}
 }
 
