@@ -25,16 +25,18 @@ type LocalRepositoryCache struct {
 func (l *LocalRepositoryCache) Fetch(ctx context.Context, cacheDir, url, ref, token string) (string, error) {
 	logger := common.Logger(ctx)
 	logger.Debugf("LocalRepositoryCache fetch %s with ref %s", url, ref)
-	if dest, ok := l.LocalRepositories[fmt.Sprintf("%s@%s", url, ref)]; ok {
-		logger.Infof("LocalRepositoryCache matched %s with ref %s to %s", url, ref, dest)
-		l.CacheDirCache[fmt.Sprintf("%s@%s", cacheDir, ref)] = dest
-		return ref, nil
-	}
+	repositories := []string{url}
 	if purl, err := goURL.Parse(url); err == nil {
-		if dest, ok := l.LocalRepositories[fmt.Sprintf("%s@%s", strings.TrimPrefix(purl.Path, "/"), ref)]; ok {
-			logger.Infof("LocalRepositoryCache matched %s with ref %s to %s", url, ref, dest)
-			l.CacheDirCache[fmt.Sprintf("%s@%s", cacheDir, ref)] = dest
-			return ref, nil
+		repositories = append(repositories, strings.TrimPrefix(purl.Path, "/"))
+	}
+	// Exact refs take precedence over wildcard refs, even across URL forms.
+	for _, candidateRef := range []string{ref, "*"} {
+		for _, repository := range repositories {
+			if dest, ok := l.LocalRepositories[fmt.Sprintf("%s@%s", repository, candidateRef)]; ok {
+				logger.Infof("LocalRepositoryCache matched %s with ref %s to %s", url, ref, dest)
+				l.CacheDirCache[fmt.Sprintf("%s@%s", cacheDir, ref)] = dest
+				return ref, nil
+			}
 		}
 	}
 	logger.Infof("LocalRepositoryCache not matched %s with Ref %s", url, ref)
