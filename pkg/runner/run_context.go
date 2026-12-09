@@ -455,7 +455,9 @@ func (rc *RunContext) startJobContainer() common.Executor {
 // mounts (including tmp.mount, enabled in some images), which would otherwise
 // shadow act's mounts below them: the volume at /var/run/act (act's ActPath)
 // and the workspace when the project lives under /tmp. Docker mounts the
-// tmpfs before the deeper mounts, so those stay visible on top of it.
+// tmpfs before the deeper mounts, so those stay visible on top of it. Docker
+// mounts a tmpfs noexec by default; exec keeps binaries placed in /tmp
+// (RUNNER_TEMP) runnable, as they would be on systemd's own mounts.
 // These settings come from the operator, so they are set
 // outside Options and are not checked by RestrictOptions, which only polices
 // workflow-supplied container options.
@@ -467,7 +469,7 @@ func (rc *RunContext) applySystemd(input *container.NewContainerInput) {
 	input.Privileged = true
 	input.CgroupnsMode = "host"
 	input.Binds = append(input.Binds, "/sys/fs/cgroup:/sys/fs/cgroup:rw")
-	input.Tmpfs = map[string]string{"/run": "", "/tmp": ""}
+	input.Tmpfs = map[string]string{"/run": "exec", "/tmp": "exec"}
 }
 
 // systemdBootTimeout bounds how long act waits for systemd in the job
