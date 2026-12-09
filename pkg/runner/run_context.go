@@ -450,10 +450,13 @@ func (rc *RunContext) startJobContainer() common.Executor {
 
 // applySystemd adjusts the job container to boot systemd when --systemd is
 // set. systemd needs to run as PID 1, plus privileged mode and its own cgroup
-// namespace/mount to manage services (e.g. via systemctl). /run is pre-mounted
-// as tmpfs so systemd finds it already the right fs type and skips its own
-// remount, which would otherwise shadow act's volume mount at /var/run/act
-// (act's ActPath). These settings come from the operator, so they are set
+// namespace/mount to manage services (e.g. via systemctl). /run and /tmp are
+// pre-mounted as tmpfs so systemd finds them already mounted and skips its own
+// mounts (including tmp.mount, enabled in some images), which would otherwise
+// shadow act's mounts below them: the volume at /var/run/act (act's ActPath)
+// and the workspace when the project lives under /tmp. Docker mounts the
+// tmpfs before the deeper mounts, so those stay visible on top of it.
+// These settings come from the operator, so they are set
 // outside Options and are not checked by RestrictOptions, which only polices
 // workflow-supplied container options.
 func (rc *RunContext) applySystemd(input *container.NewContainerInput) {
@@ -464,7 +467,7 @@ func (rc *RunContext) applySystemd(input *container.NewContainerInput) {
 	input.Privileged = true
 	input.CgroupnsMode = "host"
 	input.Binds = append(input.Binds, "/sys/fs/cgroup:/sys/fs/cgroup:rw")
-	input.Tmpfs = map[string]string{"/run": ""}
+	input.Tmpfs = map[string]string{"/run": "", "/tmp": ""}
 }
 
 // systemdBootTimeout bounds how long act waits for systemd in the job
