@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -21,6 +22,7 @@ import (
 
 	"dario.cat/mergo"
 	"github.com/Masterminds/semver"
+	"github.com/docker/cli/cli/compose/loader"
 	"github.com/docker/cli/cli/connhelper"
 	"github.com/docker/go-connections/nat"
 	"github.com/go-git/go-billy/v5/helper/polyfill"
@@ -424,6 +426,22 @@ func (cr *containerReference) mergeContainerConfigs(ctx context.Context, config 
 	return config, hostConfig, nil
 }
 
+// dropOccupiedTmpfs removes the tmpfs entries act added itself (input.Tmpfs)
+// at paths that a bind or volume mount already targets. Docker rejects a
+// duplicate mount point, and the explicit mount already occupies the path.
+func dropOccupiedTmpfs(hc *container.HostConfig, own map[string]string) {
+	for path := range own {
+		occupied := slices.ContainsFunc(hc.Mounts, func(m mount.Mount) bool { return m.Target == path }) ||
+			slices.ContainsFunc(hc.Binds, func(b string) bool {
+				v, err := loader.ParseVolume(b)
+				return err == nil && v.Target == path
+			})
+		if occupied {
+			delete(hc.Tmpfs, path)
+		}
+	}
+}
+
 func (cr *containerReference) create(capAdd []string, capDrop []string) common.Executor {
 	return func(ctx context.Context) error {
 		if cr.id != "" {
@@ -481,7 +499,7 @@ func (cr *containerReference) create(capAdd []string, capDrop []string) common.E
 			NetworkMode:  container.NetworkMode(input.NetworkMode),
 			Privileged:   input.Privileged,
 			CgroupnsMode: container.CgroupnsMode(input.CgroupnsMode),
-			Tmpfs:        input.Tmpfs,
+			Tmpfs:        maps.Clone(input.Tmpfs),
 			UsernsMode:   container.UsernsMode(input.UsernsMode),
 			PortBindings: convertPortMap(input.PortBindings),
 		}
@@ -491,6 +509,7 @@ func (cr *containerReference) create(capAdd []string, capDrop []string) common.E
 		if err != nil {
 			return err
 		}
+		dropOccupiedTmpfs(hostConfig, input.Tmpfs)
 
 		var networkingConfig *network.NetworkingConfig
 		logger.Debugf("input.NetworkAliases ==> %v", input.NetworkAliases)

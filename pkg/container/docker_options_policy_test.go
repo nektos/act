@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/mount"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -129,4 +130,22 @@ func TestRestrictedOptionsKeepOperatorHostConfig(t *testing.T) {
 	assert.Contains(t, hc.Tmpfs, "/run")
 	assert.Contains(t, hc.Tmpfs, "/tmp")
 	assert.Contains(t, hc.Binds, "/sys/fs/cgroup:/sys/fs/cgroup:rw")
+}
+
+func TestDropOccupiedTmpfs(t *testing.T) {
+	hc := &container.HostConfig{
+		Tmpfs:  map[string]string{"/run": "exec", "/tmp": "exec", "/scratch": ""},
+		Binds:  []string{"/srv/scratch:/tmp:rw", "/var/run/docker.sock:/var/run/docker.sock"},
+		Mounts: []mount.Mount{{Type: mount.TypeVolume, Source: "v", Target: "/run"}},
+	}
+	// /scratch is not act's own, so it is left for Docker to report.
+	dropOccupiedTmpfs(hc, map[string]string{"/run": "exec", "/tmp": "exec"})
+	assert.Equal(t, map[string]string{"/scratch": ""}, hc.Tmpfs)
+
+	hc = &container.HostConfig{
+		Tmpfs: map[string]string{"/tmp": "exec"},
+		Binds: []string{"/home/u/proj:/tmp/proj"},
+	}
+	dropOccupiedTmpfs(hc, map[string]string{"/tmp": "exec"})
+	assert.Equal(t, map[string]string{"/tmp": "exec"}, hc.Tmpfs, "a mount below /tmp keeps the tmpfs")
 }
