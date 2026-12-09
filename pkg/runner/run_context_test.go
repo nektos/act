@@ -800,8 +800,10 @@ func TestWaitForSystemdBoot(t *testing.T) {
 		{name: "booted", systemd: true, exec: func(context.Context) error { return nil }},
 		{name: "exec fails", systemd: true, exec: func(context.Context) error { return errors.New("exitcode '127': command not found") },
 			wantErr: "failed to wait for systemd to boot in the job container: exitcode '127'"},
-		{name: "never boots", systemd: true, exec: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() },
-			wantErr: "did not reach the running or degraded state within 20ms"},
+		{name: "loop times out", systemd: true, exec: func(context.Context) error {
+			time.Sleep(30 * time.Millisecond)
+			return errors.New("exitcode '1': failure")
+		}, wantErr: "did not reach the running or degraded state within 20ms"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			cm := &containerMock{}

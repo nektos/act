@@ -480,7 +480,10 @@ func (rc *RunContext) waitForSystemdBoot() common.Executor {
 		if !rc.Config.Systemd {
 			return nil
 		}
-		waitCtx, cancel := context.WithTimeout(ctx, systemdBootTimeout)
+		// The in-container loop enforces systemdBootTimeout; the context
+		// deadline is a backstop in case the exec itself hangs.
+		start := time.Now()
+		waitCtx, cancel := context.WithTimeout(ctx, systemdBootTimeout+10*time.Second)
 		defer cancel()
 		// Poll instead of using --wait: --wait blocks for as long as a boot
 		// job stays unfinished, and right after Start it can fail with
@@ -488,14 +491,18 @@ func (rc *RunContext) waitForSystemdBoot() common.Executor {
 		// Only running and degraded mean boot has finished; degraded (e.g. no
 		// network-online.target) is expected in containers. Every other
 		// state (initializing, starting, offline, unknown, ...) is retried.
-		err := rc.JobContainer.Exec([]string{"sh", "-c", `while :; do
+		// The loop has its own deadline because cancelling the exec from the
+		// host does not stop it, and a reused container would keep it running.
+		err := rc.JobContainer.Exec([]string{"sh", "-c", fmt.Sprintf(`end=$(($(date +%%s) + %d))
+			while [ "$(date +%%s)" -le "$end" ]; do
 				case "$(systemctl is-system-running 2>/dev/null)" in
 					running|degraded) exit 0 ;;
 				esac
 				sleep 0.5
-			done`,
+			done
+			exit 1`, int(systemdBootTimeout.Seconds())),
 		}, map[string]string{}, "", "")(waitCtx)
-		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		if err != nil && ctx.Err() == nil && time.Since(start) >= systemdBootTimeout {
 			return fmt.Errorf("systemd in the job container did not reach the running or degraded state within %s", systemdBootTimeout)
 		}
 		if err != nil {
