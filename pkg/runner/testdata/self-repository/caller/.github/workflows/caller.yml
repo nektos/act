@@ -1,0 +1,5 @@
+name: caller
+on: push
+jobs:
+  shared:
+    uses: example/shared/.github/workflows/shared.yml@PINNED_COMMIT

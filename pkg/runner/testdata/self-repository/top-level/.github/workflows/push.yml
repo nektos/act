@@ -1,0 +1,12 @@
+name: top-level self references
+on: push
+jobs:
+  check:
+    runs-on: self-hosted
+    steps:
+      - uses: $/.github/actions/check
+        with:
+          label: first
+      - uses: $/.github/actions/check
+        with:
+          label: second

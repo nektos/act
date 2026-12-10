@@ -1,0 +1,10 @@
+name: Check the staged repository
+inputs:
+  label:
+    description: Identifies the action invocation
+    required: true
+runs:
+  using: node24
+  pre: pre.js
+  main: main.js
+  post: post.js

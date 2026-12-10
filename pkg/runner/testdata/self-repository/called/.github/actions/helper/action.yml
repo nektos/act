@@ -1,0 +1,21 @@
+name: helper
+runs:
+  using: composite
+  steps:
+    - if: runner.os != 'Windows'
+      run: |
+        test "$(cat caller.txt)" = caller
+        test "$GITHUB_REPOSITORY" = example/caller
+        test "$GITHUB_ACTION_REPOSITORY" = example/shared
+        cat "$GITHUB_ACTION_PATH/value.txt" > "$GITHUB_WORKSPACE/result"
+      shell: bash
+    - if: runner.os == 'Windows'
+      run: |
+        if ((Get-Content -Raw caller.txt).Trim() -ne 'caller') {
+          throw 'Expected the caller workspace'
+        }
+        if ($env:GITHUB_REPOSITORY -ne 'example/caller' -or $env:GITHUB_ACTION_REPOSITORY -ne 'example/shared') {
+          throw 'Expected caller and action repository contexts'
+        }
+        Copy-Item -LiteralPath (Join-Path $env:GITHUB_ACTION_PATH value.txt) -Destination (Join-Path $env:GITHUB_WORKSPACE result)
+      shell: pwsh

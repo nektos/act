@@ -194,11 +194,13 @@ jobs:
     uses: ./some/path/to/workflow.yml
   local-reusable-workflow-yaml:
     uses: ./some/path/to/workflow.yaml
+  self-reusable-workflow:
+    uses: $/.github/workflows/called.yml
 `
 
 	workflow, err := ReadWorkflow(strings.NewReader(yaml), false)
 	assert.NoError(t, err, "read workflow should succeed")
-	assert.Len(t, workflow.Jobs, 6)
+	assert.Len(t, workflow.Jobs, 7)
 
 	jobType, err := workflow.Jobs["default-job"].Type()
 	assert.Equal(t, nil, err)
@@ -223,6 +225,10 @@ jobs:
 	jobType, err = workflow.Jobs["local-reusable-workflow-yaml"].Type()
 	assert.Equal(t, nil, err)
 	assert.Equal(t, JobTypeReusableWorkflowLocal, jobType)
+
+	jobType, err = workflow.Jobs["self-reusable-workflow"].Type()
+	assert.NoError(t, err)
+	assert.Equal(t, JobTypeReusableWorkflowLocal, jobType)
 }
 
 func TestReadWorkflow_JobTypes_InvalidPath(t *testing.T) {
@@ -238,11 +244,13 @@ jobs:
     uses: ./some/path/to/workflow.json
   local-reusable-workflow-bad-path:
     uses: some/path/to/workflow.yaml
+  self-reusable-workflow-version:
+    uses: $/.github/workflows/called.yml@main
 `
 
 	workflow, err := ReadWorkflow(strings.NewReader(yaml), false)
 	assert.NoError(t, err, "read workflow should succeed")
-	assert.Len(t, workflow.Jobs, 4)
+	assert.Len(t, workflow.Jobs, 5)
 
 	jobType, err := workflow.Jobs["remote-reusable-workflow-missing-version"].Type()
 	assert.Equal(t, JobTypeInvalid, jobType)
@@ -259,6 +267,10 @@ jobs:
 	jobType, err = workflow.Jobs["local-reusable-workflow-bad-path"].Type()
 	assert.Equal(t, JobTypeInvalid, jobType)
 	assert.NotEqual(t, nil, err)
+
+	jobType, err = workflow.Jobs["self-reusable-workflow-version"].Type()
+	assert.Error(t, err)
+	assert.Equal(t, JobTypeInvalid, jobType)
 }
 
 func TestReadWorkflow_StepsTypes(t *testing.T) {

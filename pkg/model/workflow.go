@@ -528,24 +528,23 @@ func (j JobType) String() string {
 
 // Type returns the type of the job
 func (j *Job) Type() (JobType, error) {
-	isReusable := j.Uses != ""
-
-	if isReusable {
+	if j.Uses != "" {
 		isYaml, _ := regexp.MatchString(`\.(ya?ml)(?:$|@)`, j.Uses)
 
 		if isYaml {
-			isLocalPath := strings.HasPrefix(j.Uses, "./")
+			isSelfPath, _ := regexp.MatchString(`^\$/\.github/workflows/[^/@\\]+\.ya?ml$`, j.Uses)
+			isLocalPath := strings.HasPrefix(j.Uses, "./") || isSelfPath
 			isRemotePath, _ := regexp.MatchString(`^[^.](.+?/){2,}.+\.ya?ml@`, j.Uses)
 			hasVersion, _ := regexp.MatchString(`\.ya?ml@`, j.Uses)
 
 			if isLocalPath {
 				return JobTypeReusableWorkflowLocal, nil
-			} else if isRemotePath && hasVersion {
+			} else if isRemotePath && hasVersion && !strings.HasPrefix(j.Uses, "$/") {
 				return JobTypeReusableWorkflowRemote, nil
 			}
 		}
 
-		return JobTypeInvalid, fmt.Errorf("`uses` key references invalid workflow path '%s'. Must start with './' if it's a local workflow, or must start with '<org>/<repo>/' and include an '@' if it's a remote workflow", j.Uses)
+		return JobTypeInvalid, fmt.Errorf("`uses` key references invalid workflow path '%s'. Must start with './' or '$/.github/workflows/' if it's a local workflow, or must start with '<org>/<repo>/' and include an '@' if it's a remote workflow", j.Uses)
 	}
 
 	return JobTypeDefault, nil
@@ -700,6 +699,8 @@ func (s *Step) Type() StepType {
 		return StepTypeRun
 	} else if strings.HasPrefix(s.Uses, "docker://") {
 		return StepTypeUsesDockerURL
+	} else if strings.HasPrefix(s.Uses, "$/") {
+		return StepTypeUsesActionRemote
 	} else if strings.HasPrefix(s.Uses, "./.github/workflows") && (strings.HasSuffix(s.Uses, ".yml") || strings.HasSuffix(s.Uses, ".yaml")) {
 		return StepTypeReusableWorkflowLocal
 	} else if !strings.HasPrefix(s.Uses, "./") && strings.Contains(s.Uses, ".github/workflows") && (strings.Contains(s.Uses, ".yml@") || strings.Contains(s.Uses, ".yaml@")) {

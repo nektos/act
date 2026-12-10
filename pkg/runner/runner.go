@@ -85,6 +85,7 @@ type caller struct {
 }
 
 type runnerImpl struct {
+	source    *repositorySource
 	config    *Config
 	eventJSON string
 	caller    *caller // the job calling this runner (caller of a reusable workflow)
@@ -261,6 +262,7 @@ func (runner *runnerImpl) newRunContext(ctx context.Context, run *model.Run, mat
 		StepResults: make(map[string]*model.StepResult),
 		Matrix:      matrix,
 		caller:      runner.caller,
+		source:      runner.source,
 	}
 	rc.ExprEval = rc.NewExpressionEvaluator(ctx)
 	rc.Name = rc.ExprEval.Interpolate(ctx, run.String())

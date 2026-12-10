@@ -1,0 +1,6 @@
+name: wrong
+runs:
+  using: composite
+  steps:
+    - run: exit 1
+      shell: ${{ runner.os == 'Windows' && 'pwsh' || 'bash' }}

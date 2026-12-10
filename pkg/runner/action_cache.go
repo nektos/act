@@ -138,17 +138,21 @@ func (c GoGitActionCache) GetTarArchive(ctx context.Context, cacheDir, sha, incl
 	if err != nil {
 		return nil, fmt.Errorf("GoGitActionCache failed to open bare git %s with sha %s subpath '%s' at %s: %w", cacheDir, sha, includePrefix, gitPath, err)
 	}
-	commit, err := gogitrepo.CommitObject(plumbing.NewHash(sha))
+	return gitCommitArchive(ctx, gogitrepo, sha, includePrefix)
+}
+
+func gitCommitArchive(ctx context.Context, repo *git.Repository, sha, includePrefix string) (io.ReadCloser, error) {
+	commit, err := repo.CommitObject(plumbing.NewHash(sha))
 	if err != nil {
-		return nil, fmt.Errorf("GoGitActionCache failed to get commit %s with sha %s subpath '%s' at %s: %w", cacheDir, sha, includePrefix, gitPath, err)
+		return nil, fmt.Errorf("failed to get commit at %s for path %q: %w", sha, includePrefix, err)
 	}
 	t, err := commit.Tree()
 	if err != nil {
-		return nil, fmt.Errorf("GoGitActionCache failed to open git tree %s with sha %s subpath '%s' at %s: %w", cacheDir, sha, includePrefix, gitPath, err)
+		return nil, fmt.Errorf("failed to open git tree at %s for path %q: %w", sha, includePrefix, err)
 	}
 	files, err := commit.Files()
 	if err != nil {
-		return nil, fmt.Errorf("GoGitActionCache failed to list files %s with sha %s subpath '%s' at %s: %w", cacheDir, sha, includePrefix, gitPath, err)
+		return nil, fmt.Errorf("failed to list files at %s for path %q: %w", sha, includePrefix, err)
 	}
 	rpipe, wpipe := io.Pipe()
 	// Interrupt io.Copy using ctx
@@ -202,6 +206,10 @@ func actionCacheCopyFileOrDir(ctx context.Context, cleanIncludePrefix string, t 
 		}
 
 		f, err := t.File(destPath)
+		if origin != cleanIncludePrefix && errors.Is(err, object.ErrFileNotFound) {
+			// An unrelated dangling link must not prevent staging the checkout.
+			return nil
+		}
 		if err != nil {
 			return fmt.Errorf("%s (%s): %w", destPath, origin, err)
 		}
