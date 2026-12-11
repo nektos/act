@@ -260,11 +260,20 @@ func (a gitArchive) linkTarget(name string, entry *object.TreeEntry) (string, er
 	return gitArchiveLinkTarget(name, target)
 }
 
+var errArchiveSymlinkOutside = errors.New("symlink target is outside the archive root")
+
 func gitArchiveLinkTarget(name, target string) (string, error) {
-	if target == "" || path.IsAbs(target) || strings.Contains(target, `\`) {
-		return "", fmt.Errorf("invalid symlink target %q for %q", target, name)
+	if target == "" {
+		return "", fmt.Errorf("invalid empty symlink target for %q", name)
 	}
-	return symlinkJoin(name, target, ".")
+	if path.IsAbs(target) || strings.Contains(target, `\`) {
+		return "", fmt.Errorf("%w: %q for %q", errArchiveSymlinkOutside, target, name)
+	}
+	resolved, err := symlinkJoin(name, target, ".")
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", errArchiveSymlinkOutside, err)
+	}
+	return resolved, nil
 }
 
 func (a gitArchive) writeTree(ctx context.Context, tw *tar.Writer, hash plumbing.Hash, source, dest string, links int) error {
@@ -273,7 +282,13 @@ func (a gitArchive) writeTree(ctx context.Context, tw *tar.Writer, hash plumbing
 		return err
 	}
 	return tree.Files().ForEach(func(file *object.File) error {
-		return a.writeFile(ctx, tw, path.Join(source, file.Name), path.Join(dest, file.Name), file, links)
+		err := a.writeFile(ctx, tw, path.Join(source, file.Name), path.Join(dest, file.Name), file, links)
+		// Skip escaping links found while staging a directory. A direct
+		// lookup still rejects the link while resolving the requested path.
+		if errors.Is(err, errArchiveSymlinkOutside) {
+			return nil
+		}
+		return err
 	})
 }
 

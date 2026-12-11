@@ -174,6 +174,9 @@ func TestGitCommitArchiveSymlinks(t *testing.T) {
 		"alias":               "real",
 		"indirect":            "alias",
 		"manual.html":         "unbuilt-manual.html",
+		"outside-link":        "../outside.txt",
+		"outside-chain":       "outside-link",
+		"real/outside-link":   "../../outside.txt",
 		"real/file-link":      "value.txt",
 		"real/generated-link": "generated.txt",
 	}
@@ -206,6 +209,7 @@ func TestGitCommitArchiveSymlinks(t *testing.T) {
 	cases := []struct {
 		name, prefix string
 		want         map[string]archiveEntry
+		skipped      []string
 	}{
 		{"whole repository", "", map[string]archiveEntry{
 			"alias/action.yml":     {content: "name: example\n"},
@@ -214,15 +218,15 @@ func TestGitCommitArchiveSymlinks(t *testing.T) {
 			"indirect/value.txt":   {content: "pinned"},
 			"manual.html":          {target: "unbuilt-manual.html"},
 			"real/generated-link":  {target: "generated.txt"},
-		}},
+		}, []string{"outside-link", "outside-chain", "alias/outside-link", "indirect/outside-link", "real/outside-link"}},
 		{"aliased action metadata", "indirect/action.yml", map[string]archiveEntry{
 			"indirect/action.yml": {content: "name: example\n"},
-		}},
+		}, nil},
 		{"aliased directory", "alias", map[string]archiveEntry{
 			"action.yml":     {content: "name: example\n"},
 			"file-link":      {content: "pinned"},
 			"generated-link": {target: "generated.txt"},
-		}},
+		}, []string{"outside-link"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -248,6 +252,18 @@ func TestGitCommitArchiveSymlinks(t *testing.T) {
 				assert.Contains(t, found, name)
 				assert.Equal(t, entry, found[name], name)
 			}
+			for _, name := range tc.skipped {
+				assert.NotContains(t, found, name)
+			}
+		})
+	}
+	for _, lookup := range []string{"outside-link", "outside-chain", "outside-link/action.yml", "alias/outside-link"} {
+		t.Run("reject direct lookup of "+lookup, func(t *testing.T) {
+			archive, err := gitCommitArchive(t.Context(), repo, sha.String(), lookup)
+			require.NoError(t, err)
+			defer archive.Close()
+			_, err = tar.NewReader(archive).Next()
+			require.ErrorIs(t, err, errArchiveSymlinkOutside)
 		})
 	}
 	t.Run("dangling link requested directly", func(t *testing.T) {

@@ -47,6 +47,7 @@ func testSelfRepositoryReferencesAcrossRepositories(t *testing.T) {
 		require.NoError(t, err)
 		defer root.Close()
 		require.NoError(t, root.Symlink("generated-manual.html", "manual.html"))
+		require.NoError(t, root.Symlink("../generated-manual.html", "external-manual.html"))
 		require.NoError(t, root.Rename(".github/actions/helper", ".github/actions/real-helper"))
 		require.NoError(t, root.Symlink("real-helper", ".github/actions/helper"))
 		require.NoError(t, root.Symlink("generated.txt", ".github/actions/real-helper/generated-link"))
