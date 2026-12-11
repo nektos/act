@@ -56,6 +56,7 @@ type RunContext struct {
 	caller              *caller // job calling this RunContext (reusable workflows)
 	Cancelled           bool
 	nodeToolFullPath    string
+	toolCacheVolume     string // volume mounted at /opt/hostedtoolcache, see toolCacheVolumeName
 }
 
 func (rc *RunContext) AddMask(mask string) {
@@ -151,8 +152,8 @@ func (rc *RunContext) GetBindsAndMounts() ([]string, map[string]string) {
 		return binds, mounts
 	}
 	mounts := map[string]string{
-		"act-toolcache": "/opt/hostedtoolcache",
-		name + "-env":   ext.GetActPath(),
+		rc.toolCacheVolumeName(): "/opt/hostedtoolcache",
+		name + "-env":            ext.GetActPath(),
 	}
 
 	if job := rc.Run.Job(); job != nil {
@@ -426,6 +427,7 @@ func (rc *RunContext) startJobContainer() common.Executor {
 		return common.NewPipelineExecutor(
 			rc.pullServicesImages(rc.Config.ForcePull),
 			rc.JobContainer.Pull(rc.Config.ForcePull),
+			rc.useImageToolCache(image, mounts),
 			rc.stopJobContainer(),
 			container.NewDockerNetworkCreateExecutor(networkName).IfBool(createAndDeleteNetwork),
 			rc.startServiceContainers(networkName),
@@ -442,6 +444,70 @@ func (rc *RunContext) startJobContainer() common.Executor {
 			}),
 			rc.waitForServiceContainers(),
 		)(ctx)
+	}
+}
+
+// defaultToolCacheVolume is the tool cache volume used when the ID of the job
+// image is not known.
+const defaultToolCacheVolume = "act-toolcache"
+
+// toolCacheVolumeName returns the volume that the job container and the
+// containers of docker actions mount at /opt/hostedtoolcache. Composite actions
+// use the volume of their job.
+func (rc *RunContext) toolCacheVolumeName() string {
+	for r := rc; r != nil; r = r.Parent {
+		if r.toolCacheVolume != "" {
+			return r.toolCacheVolume
+		}
+	}
+	return defaultToolCacheVolume
+}
+
+// toolCacheVolumeFor names the tool cache volume of an image from its ID
+// ("sha256:<hex>"). It reports false for an ID it cannot use in a volume name.
+//
+// Docker fills a named volume with the image's content only while the volume is
+// empty. A volume per image starts from that image's own /opt/hostedtoolcache,
+// where one shared volume hides it once the volume holds anything.
+func toolCacheVolumeFor(imageID string) (string, bool) {
+	digest, ok := strings.CutPrefix(imageID, "sha256:")
+	if !ok || len(digest) < 12 {
+		return "", false
+	}
+	digest = digest[:12]
+	for _, r := range digest {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
+			return "", false
+		}
+	}
+	return defaultToolCacheVolume + "-" + digest, true
+}
+
+// containerImageID is container.ImageID; tests replace it.
+var containerImageID = container.ImageID
+
+// useImageToolCache switches the job to the tool cache volume of its pulled
+// image. mounts is the map the job container was given; the container reads it
+// when it is created, after this runs. When the image cannot be inspected, the
+// job keeps the shared volume.
+func (rc *RunContext) useImageToolCache(image string, mounts map[string]string) common.Executor {
+	return func(ctx context.Context) error {
+		logger := common.Logger(ctx)
+		id, err := containerImageID(ctx, image, rc.Config.ContainerArchitecture)
+		if err != nil {
+			logger.Debugf("Using tool cache volume %s: cannot inspect image %s: %v", rc.toolCacheVolumeName(), image, err)
+			return nil
+		}
+		volume, ok := toolCacheVolumeFor(id)
+		if !ok {
+			logger.Debugf("Using tool cache volume %s: unexpected ID %q of image %s", rc.toolCacheVolumeName(), id, image)
+			return nil
+		}
+		delete(mounts, rc.toolCacheVolumeName())
+		rc.toolCacheVolume = volume
+		mounts[volume] = "/opt/hostedtoolcache"
+		logger.Debugf("Using tool cache volume %s for image %s", volume, image)
+		return nil
 	}
 }
 

@@ -340,6 +340,94 @@ func TestRunContext_GetBindsAndMounts(t *testing.T) {
 	})
 }
 
+func TestToolCacheVolumeFor(t *testing.T) {
+	tests := []struct {
+		id     string
+		want   string
+		wantOK bool
+	}{
+		{"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "act-toolcache-0123456789ab", true},
+		{"sha256:0123456789ab", "act-toolcache-0123456789ab", true},
+		{"", "", false},
+		{"0123456789abcdef0123456789abcdef", "", false},
+		{"sha256:0123456789a", "", false},
+		{"sha256:0123456789AB", "", false},
+		{"sha256:../../etc/pas", "", false},
+		{"sha512:0123456789abcdef", "", false},
+	}
+	for _, tt := range tests {
+		got, ok := toolCacheVolumeFor(tt.id)
+		assert.Equal(t, tt.wantOK, ok, tt.id)
+		assert.Equal(t, tt.want, got, tt.id)
+	}
+}
+
+func TestGetBindsAndMountsToolCacheVolume(t *testing.T) {
+	newRC := func() *RunContext {
+		rc := &RunContext{
+			Name:   "TestRCName",
+			Run:    &model.Run{JobID: "job1", Workflow: &model.Workflow{Name: "TestWorkflowName", Jobs: map[string]*model.Job{"job1": {}}}},
+			Config: &Config{},
+		}
+		return rc
+	}
+
+	t.Run("shared volume until the image is known", func(t *testing.T) {
+		_, mounts := newRC().GetBindsAndMounts()
+		assert.Equal(t, "/opt/hostedtoolcache", mounts["act-toolcache"])
+	})
+
+	t.Run("volume of the job image", func(t *testing.T) {
+		rc := newRC()
+		rc.toolCacheVolume = "act-toolcache-0123456789ab"
+		_, mounts := rc.GetBindsAndMounts()
+		assert.Equal(t, "/opt/hostedtoolcache", mounts["act-toolcache-0123456789ab"])
+		assert.NotContains(t, mounts, "act-toolcache")
+	})
+
+	t.Run("composite actions use the volume of their job", func(t *testing.T) {
+		parent := newRC()
+		parent.toolCacheVolume = "act-toolcache-0123456789ab"
+		child := newRC()
+		child.Parent = parent
+		_, mounts := child.GetBindsAndMounts()
+		assert.Equal(t, "/opt/hostedtoolcache", mounts["act-toolcache-0123456789ab"])
+		assert.NotContains(t, mounts, "act-toolcache")
+	})
+}
+
+func TestUseImageToolCacheMountsTheVolumeOfTheImage(t *testing.T) {
+	origContainerImageID := containerImageID
+	containerImageID = func(_ context.Context, image string, platform string) (string, error) {
+		assert.Equal(t, "catthehacker/ubuntu:act-latest", image)
+		assert.Equal(t, "linux/amd64", platform)
+		return "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", nil
+	}
+	defer func() { containerImageID = origContainerImageID }()
+
+	rc := &RunContext{Config: &Config{ContainerArchitecture: "linux/amd64"}}
+	child := &RunContext{Config: &Config{}, Parent: rc}
+	mounts := map[string]string{"act-toolcache": "/opt/hostedtoolcache", "other": "/other"}
+
+	err := rc.useImageToolCache("catthehacker/ubuntu:act-latest", mounts)(context.Background())
+
+	assert.NoError(t, err)
+	assert.Equal(t, map[string]string{"act-toolcache-0123456789ab": "/opt/hostedtoolcache", "other": "/other"}, mounts)
+	assert.Equal(t, "act-toolcache-0123456789ab", rc.toolCacheVolumeName())
+	assert.Equal(t, "act-toolcache-0123456789ab", child.toolCacheVolumeName())
+}
+
+func TestUseImageToolCacheKeepsTheSharedVolumeWithoutAnImage(t *testing.T) {
+	rc := &RunContext{Config: &Config{}}
+	mounts := map[string]string{"act-toolcache": "/opt/hostedtoolcache"}
+
+	err := rc.useImageToolCache("nektos/act-image-that-does-not-exist:never", mounts)(context.Background())
+
+	assert.NoError(t, err)
+	assert.Equal(t, map[string]string{"act-toolcache": "/opt/hostedtoolcache"}, mounts)
+	assert.Equal(t, "act-toolcache", rc.toolCacheVolumeName())
+}
+
 func TestGetGitHubContext(t *testing.T) {
 	log.SetLevel(log.DebugLevel)
 

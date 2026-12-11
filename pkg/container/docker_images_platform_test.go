@@ -132,6 +132,61 @@ func TestExtractFromImageEnvUsesRequestedPlatform(t *testing.T) {
 	assert.Equal(t, 1, cli.call)
 }
 
+func TestImageIDUsesRequestedPlatform(t *testing.T) {
+	const id = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	withID := client.ImageInspectResult{InspectResponse: image.InspectResponse{ID: id}}
+	// moby client.requiresVersion text for ImageInspectWithPlatform on API < 1.49.
+	unsupported := errors.New(`"platform" requires API version 1.49, but the Docker daemon API version is 1.48`)
+
+	tests := []struct {
+		name     string
+		platform string
+		steps    []fakeInspectStep
+		want     string
+		wantErr  error
+	}{
+		{
+			name:     "platform inspect",
+			platform: "linux/amd64",
+			steps:    []fakeInspectStep{{opts: 1, res: withID}},
+			want:     id,
+		},
+		{
+			name:     "api older than 1.49 falls back to unscoped inspect",
+			platform: "linux/amd64",
+			steps:    []fakeInspectStep{{opts: 1, err: unsupported}, {opts: 0, res: withID}},
+			want:     id,
+		},
+		{
+			name:     "empty platform does not filter",
+			platform: "",
+			steps:    []fakeInspectStep{{opts: 0, res: withID}},
+			want:     id,
+		},
+		{
+			name:     "missing image is an error",
+			platform: "linux/amd64",
+			steps:    []fakeInspectStep{{opts: 1, err: cerrdefs.ErrNotFound}},
+			wantErr:  cerrdefs.ErrNotFound,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cli := &fakeImageAPI{t: t, steps: tt.steps}
+			got, err := imageID(context.Background(), cli, "alpine:3.21", tt.platform)
+			if tt.wantErr != nil {
+				assert.ErrorIs(t, err, tt.wantErr)
+				assert.Empty(t, got)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+			assert.Equal(t, len(tt.steps), cli.call)
+		})
+	}
+}
+
 type fakeInspectStep struct {
 	opts int
 	res  client.ImageInspectResult

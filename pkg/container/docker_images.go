@@ -45,6 +45,26 @@ func imageExistsLocally(ctx context.Context, cli client.APIClient, imageName str
 	return false, nil
 }
 
+// ImageID returns the ID of a local image, as the daemon reports it for the
+// requested platform.
+func ImageID(ctx context.Context, imageName string, platform string) (string, error) {
+	cli, err := GetDockerClient(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer cli.Close()
+
+	return imageID(ctx, cli, imageName, platform)
+}
+
+func imageID(ctx context.Context, cli client.APIClient, imageName string, platform string) (string, error) {
+	inspected, err := imageInspect(ctx, cli, imageName, platform)
+	if err != nil {
+		return "", err
+	}
+	return inspected.ID, nil
+}
+
 // imageInspect loads image metadata. The containerd image store (Docker 29's
 // default) answers an unscoped inspect with the host platform, and with an
 // empty OS/architecture when the host platform is not present. A concrete

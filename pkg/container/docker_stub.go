@@ -17,6 +17,12 @@ func ImageExistsLocally(ctx context.Context, imageName string, platform string) 
 	return false, errors.New("Unsupported Operation")
 }
 
+// ImageID returns the ID of a local image, as the daemon reports it for the
+// requested platform.
+func ImageID(ctx context.Context, imageName string, platform string) (string, error) {
+	return "", errors.New("Unsupported Operation")
+}
+
 // RemoveImage removes image from local store, the function is used to run different
 // container image architectures
 func RemoveImage(ctx context.Context, imageName string, force bool, pruneChildren bool) (bool, error) {
