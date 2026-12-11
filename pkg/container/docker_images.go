@@ -45,24 +45,44 @@ func imageExistsLocally(ctx context.Context, cli client.APIClient, imageName str
 	return false, nil
 }
 
-// ImageID returns the ID of a local image, as the daemon reports it for the
-// requested platform.
-func ImageID(ctx context.Context, imageName string, platform string) (string, error) {
+// ImageID returns the ID of a local image for a platform ("os/arch"), and the
+// platform it used. Without a platform ("" or "any") it takes the os/arch the
+// daemon reports for the image and inspects for that, so runs with and without
+// --container-architecture get the same ID: with the containerd image store, an
+// inspect without a platform returns the ID of the whole image index.
+func ImageID(ctx context.Context, imageName string, platform string) (string, string, error) {
 	cli, err := GetDockerClient(ctx)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	defer cli.Close()
 
 	return imageID(ctx, cli, imageName, platform)
 }
 
-func imageID(ctx context.Context, cli client.APIClient, imageName string, platform string) (string, error) {
-	inspected, err := imageInspect(ctx, cli, imageName, platform)
-	if err != nil {
-		return "", err
+func imageID(ctx context.Context, cli client.APIClient, imageName string, platform string) (string, string, error) {
+	if _, ok := platformSpec(platform); ok {
+		inspected, err := imageInspect(ctx, cli, imageName, platform)
+		if err != nil {
+			return "", "", err
+		}
+		return inspected.ID, platform, nil
 	}
-	return inspected.ID, nil
+
+	unscoped, err := cli.ImageInspect(ctx, imageName)
+	if err != nil {
+		return "", "", err
+	}
+	if unscoped.Os == "" || unscoped.Architecture == "" {
+		return unscoped.ID, "", nil
+	}
+	platform = unscoped.Os + "/" + unscoped.Architecture
+	scoped, err := imageInspect(ctx, cli, imageName, platform)
+	if err != nil {
+		common.Logger(ctx).Debugf("%sinspect %s for %s: %v; using the ID without a platform", logPrefix, imageName, platform, err)
+		return unscoped.ID, platform, nil
+	}
+	return scoped.ID, platform, nil
 }
 
 // imageInspect loads image metadata. The containerd image store (Docker 29's

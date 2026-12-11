@@ -11,9 +11,8 @@ import (
 	"github.com/nektos/act/pkg/common"
 )
 
-// MountedVolume returns the name of the volume that an existing container
-// mounts at target. It reports false when there is no such container, or when
-// the container mounts no volume there.
+// MountedVolume reports whether a container exists and returns the name of the
+// volume it mounts at target, or "" when it mounts no volume there.
 func MountedVolume(ctx context.Context, containerName string, target string) (string, bool, error) {
 	cli, err := GetDockerClient(ctx)
 	if err != nil {
@@ -36,7 +35,7 @@ func mountedVolume(ctx context.Context, cli client.APIClient, containerName stri
 			return m.Name, true, nil
 		}
 	}
-	return "", false, nil
+	return "", true, nil
 }
 
 func NewDockerVolumeRemoveExecutor(volumeName string, force bool) common.Executor {

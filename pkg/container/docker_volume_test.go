@@ -39,12 +39,14 @@ func TestMountedVolume(t *testing.T) {
 			wantOK: true,
 		},
 		{
-			name: "bind mount at the target is not a volume",
-			res:  inspected(container.MountPoint{Type: mount.TypeBind, Source: "/srv/tools", Destination: "/opt/hostedtoolcache"}),
+			name:   "bind mount at the target is not a volume",
+			res:    inspected(container.MountPoint{Type: mount.TypeBind, Source: "/srv/tools", Destination: "/opt/hostedtoolcache"}),
+			wantOK: true,
 		},
 		{
-			name: "no mount at the target",
-			res:  inspected(container.MountPoint{Type: mount.TypeVolume, Name: "act-toolcache", Destination: "/custom"}),
+			name:   "no mount at the target",
+			res:    inspected(container.MountPoint{Type: mount.TypeVolume, Name: "act-toolcache", Destination: "/custom"}),
+			wantOK: true,
 		},
 		{
 			name: "no container",
