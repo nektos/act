@@ -23,6 +23,12 @@ func ImageID(ctx context.Context, imageName string, platform string) (string, er
 	return "", errors.New("Unsupported Operation")
 }
 
+// MountedVolume returns the name of the volume that an existing container
+// mounts at target.
+func MountedVolume(ctx context.Context, containerName string, target string) (string, bool, error) {
+	return "", false, errors.New("Unsupported Operation")
+}
+
 // RemoveImage removes image from local store, the function is used to run different
 // container image architectures
 func RemoveImage(ctx context.Context, imageName string, force bool, pruneChildren bool) (bool, error) {

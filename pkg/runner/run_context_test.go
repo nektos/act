@@ -2,7 +2,9 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"regexp"
@@ -396,32 +398,140 @@ func TestGetBindsAndMountsToolCacheVolume(t *testing.T) {
 	})
 }
 
-func TestUseImageToolCacheMountsTheVolumeOfTheImage(t *testing.T) {
-	origContainerImageID := containerImageID
-	containerImageID = func(_ context.Context, image string, platform string) (string, error) {
-		assert.Equal(t, "catthehacker/ubuntu:act-latest", image)
-		assert.Equal(t, "linux/amd64", platform)
-		return "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", nil
+func TestSelectToolCacheVolume(t *testing.T) {
+	const (
+		imageID     = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+		imageVolume = "act-toolcache-0123456789ab"
+		olderVolume = "act-toolcache-aaaaaaaaaaaa"
+	)
+	shared := map[string]string{"act-toolcache": "/opt/hostedtoolcache", "other": "/other"}
+	inspectErr := errors.New("inspect failed")
+
+	type existing struct {
+		volume string
+		ok     bool
+		err    error
 	}
-	defer func() { containerImageID = origContainerImageID }()
+	tests := []struct {
+		name       string
+		reuse      bool
+		existing   *existing // nil: the job container must not be inspected
+		imageID    string    // "": the image must not be inspected
+		imageErr   error
+		mounts     map[string]string
+		wantMounts map[string]string
+		wantVolume string
+	}{
+		{
+			name:       "volume of the image",
+			imageID:    imageID,
+			mounts:     shared,
+			wantMounts: map[string]string{imageVolume: "/opt/hostedtoolcache", "other": "/other"},
+			wantVolume: imageVolume,
+		},
+		{
+			name:       "workflow volume of the same name at another path stays",
+			imageID:    imageID,
+			mounts:     map[string]string{"act-toolcache": "/custom"},
+			wantMounts: map[string]string{"act-toolcache": "/custom", imageVolume: "/opt/hostedtoolcache"},
+			wantVolume: imageVolume,
+		},
+		{
+			name:       "unusable image ID keeps the shared volume",
+			imageID:    "sha512:0123456789abcdef",
+			mounts:     shared,
+			wantMounts: shared,
+			wantVolume: "act-toolcache",
+		},
+		{
+			name:       "image that cannot be inspected keeps the shared volume",
+			imageID:    imageID,
+			imageErr:   inspectErr,
+			mounts:     shared,
+			wantMounts: shared,
+			wantVolume: "act-toolcache",
+		},
+		{
+			name:       "reused job container keeps the shared volume",
+			reuse:      true,
+			existing:   &existing{volume: "act-toolcache", ok: true},
+			mounts:     shared,
+			wantMounts: shared,
+			wantVolume: "act-toolcache",
+		},
+		{
+			name:       "reused job container keeps the volume of an older image",
+			reuse:      true,
+			existing:   &existing{volume: olderVolume, ok: true},
+			mounts:     shared,
+			wantMounts: map[string]string{olderVolume: "/opt/hostedtoolcache", "other": "/other"},
+			wantVolume: olderVolume,
+		},
+		{
+			name:       "reuse without a job container takes the volume of the image",
+			reuse:      true,
+			existing:   &existing{},
+			imageID:    imageID,
+			mounts:     shared,
+			wantMounts: map[string]string{imageVolume: "/opt/hostedtoolcache", "other": "/other"},
+			wantVolume: imageVolume,
+		},
+		{
+			name:       "reuse with a job container that cannot be inspected takes the volume of the image",
+			reuse:      true,
+			existing:   &existing{err: inspectErr},
+			imageID:    imageID,
+			mounts:     shared,
+			wantMounts: map[string]string{imageVolume: "/opt/hostedtoolcache", "other": "/other"},
+			wantVolume: imageVolume,
+		},
+	}
 
-	rc := &RunContext{Config: &Config{ContainerArchitecture: "linux/amd64"}}
-	child := &RunContext{Config: &Config{}, Parent: rc}
-	mounts := map[string]string{"act-toolcache": "/opt/hostedtoolcache", "other": "/other"}
+	origContainerImageID, origContainerMountedVolume := containerImageID, containerMountedVolume
+	defer func() { containerImageID, containerMountedVolume = origContainerImageID, origContainerMountedVolume }()
 
-	err := rc.useImageToolCache("catthehacker/ubuntu:act-latest", mounts)(context.Background())
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rc := &RunContext{
+				Name:   "TestRCName",
+				Run:    &model.Run{JobID: "job1", Workflow: &model.Workflow{Name: "TestWorkflowName"}},
+				Config: &Config{ContainerArchitecture: "linux/amd64", ReuseContainers: tt.reuse},
+			}
+			child := &RunContext{Config: &Config{}, Parent: rc}
+			containerMountedVolume = func(_ context.Context, name string, target string) (string, bool, error) {
+				if tt.existing == nil {
+					t.Error("the job container was inspected")
+					return "", false, nil
+				}
+				assert.Equal(t, rc.jobContainerName(), name)
+				assert.Equal(t, "/opt/hostedtoolcache", target)
+				return tt.existing.volume, tt.existing.ok, tt.existing.err
+			}
+			containerImageID = func(_ context.Context, image string, platform string) (string, error) {
+				if tt.imageID == "" {
+					t.Error("the image was inspected")
+				}
+				assert.Equal(t, "catthehacker/ubuntu:act-latest", image)
+				assert.Equal(t, "linux/amd64", platform)
+				return tt.imageID, tt.imageErr
+			}
+			mounts := maps.Clone(tt.mounts)
 
-	assert.NoError(t, err)
-	assert.Equal(t, map[string]string{"act-toolcache-0123456789ab": "/opt/hostedtoolcache", "other": "/other"}, mounts)
-	assert.Equal(t, "act-toolcache-0123456789ab", rc.toolCacheVolumeName())
-	assert.Equal(t, "act-toolcache-0123456789ab", child.toolCacheVolumeName())
+			err := rc.selectToolCacheVolume("catthehacker/ubuntu:act-latest", mounts)(context.Background())
+
+			assert.NoError(t, err)
+			assert.Equal(t, tt.wantMounts, mounts)
+			assert.Equal(t, tt.wantVolume, rc.toolCacheVolumeName())
+			assert.Equal(t, tt.wantVolume, child.toolCacheVolumeName())
+		})
+	}
 }
 
-func TestUseImageToolCacheKeepsTheSharedVolumeWithoutAnImage(t *testing.T) {
+func TestSelectToolCacheVolumeKeepsTheSharedVolumeWithoutAnImage(t *testing.T) {
 	rc := &RunContext{Config: &Config{}}
 	mounts := map[string]string{"act-toolcache": "/opt/hostedtoolcache"}
 
-	err := rc.useImageToolCache("nektos/act-image-that-does-not-exist:never", mounts)(context.Background())
+	err := rc.selectToolCacheVolume("nektos/act-image-that-does-not-exist:never", mounts)(context.Background())
 
 	assert.NoError(t, err)
 	assert.Equal(t, map[string]string{"act-toolcache": "/opt/hostedtoolcache"}, mounts)

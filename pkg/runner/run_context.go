@@ -152,7 +152,7 @@ func (rc *RunContext) GetBindsAndMounts() ([]string, map[string]string) {
 		return binds, mounts
 	}
 	mounts := map[string]string{
-		rc.toolCacheVolumeName(): "/opt/hostedtoolcache",
+		rc.toolCacheVolumeName(): toolCachePath,
 		name + "-env":            ext.GetActPath(),
 	}
 
@@ -427,7 +427,7 @@ func (rc *RunContext) startJobContainer() common.Executor {
 		return common.NewPipelineExecutor(
 			rc.pullServicesImages(rc.Config.ForcePull),
 			rc.JobContainer.Pull(rc.Config.ForcePull),
-			rc.useImageToolCache(image, mounts),
+			rc.selectToolCacheVolume(image, mounts),
 			rc.stopJobContainer(),
 			container.NewDockerNetworkCreateExecutor(networkName).IfBool(createAndDeleteNetwork),
 			rc.startServiceContainers(networkName),
@@ -483,32 +483,72 @@ func toolCacheVolumeFor(imageID string) (string, bool) {
 	return defaultToolCacheVolume + "-" + digest, true
 }
 
-// containerImageID is container.ImageID; tests replace it.
-var containerImageID = container.ImageID
+// toolCachePath is where the job container and the containers of docker
+// actions mount the tool cache volume.
+const toolCachePath = "/opt/hostedtoolcache"
 
-// useImageToolCache switches the job to the tool cache volume of its pulled
-// image. mounts is the map the job container was given; the container reads it
-// when it is created, after this runs. When the image cannot be inspected, the
-// job keeps the shared volume.
-func (rc *RunContext) useImageToolCache(image string, mounts map[string]string) common.Executor {
+// containerImageID and containerMountedVolume are the container package functions;
+// tests replace them.
+var (
+	containerImageID       = container.ImageID
+	containerMountedVolume = container.MountedVolume
+)
+
+// selectToolCacheVolume picks the tool cache volume of the job once its image
+// is pulled. A job container that --reuse keeps has the volume it was created
+// with, and the containers of docker actions mount that one. Otherwise the job
+// gets the volume of its image. When neither is known, the job keeps the shared
+// volume.
+//
+// mounts is the map the job container was given; the container reads it when
+// it is created, after this runs. Only the tool cache entry is replaced: a
+// workflow volume of the same name at another path stays.
+func (rc *RunContext) selectToolCacheVolume(image string, mounts map[string]string) common.Executor {
 	return func(ctx context.Context) error {
-		logger := common.Logger(ctx)
-		id, err := containerImageID(ctx, image, rc.Config.ContainerArchitecture)
-		if err != nil {
-			logger.Debugf("Using tool cache volume %s: cannot inspect image %s: %v", rc.toolCacheVolumeName(), image, err)
-			return nil
-		}
-		volume, ok := toolCacheVolumeFor(id)
+		volume, ok := rc.reusedToolCacheVolume(ctx)
 		if !ok {
-			logger.Debugf("Using tool cache volume %s: unexpected ID %q of image %s", rc.toolCacheVolumeName(), id, image)
+			volume, ok = rc.imageToolCacheVolume(ctx, image)
+		}
+		if !ok {
 			return nil
 		}
-		delete(mounts, rc.toolCacheVolumeName())
+		if mounts[rc.toolCacheVolumeName()] == toolCachePath {
+			delete(mounts, rc.toolCacheVolumeName())
+		}
 		rc.toolCacheVolume = volume
-		mounts[volume] = "/opt/hostedtoolcache"
-		logger.Debugf("Using tool cache volume %s for image %s", volume, image)
+		mounts[volume] = toolCachePath
+		common.Logger(ctx).Debugf("Using tool cache volume %s", volume)
 		return nil
 	}
+}
+
+// reusedToolCacheVolume returns the tool cache volume of the job container that
+// --reuse keeps, if there is one.
+func (rc *RunContext) reusedToolCacheVolume(ctx context.Context) (string, bool) {
+	if !rc.Config.ReuseContainers {
+		return "", false
+	}
+	volume, ok, err := containerMountedVolume(ctx, rc.jobContainerName(), toolCachePath)
+	if err != nil {
+		common.Logger(ctx).Debugf("Cannot inspect job container %s: %v", rc.jobContainerName(), err)
+		return "", false
+	}
+	return volume, ok
+}
+
+// imageToolCacheVolume returns the tool cache volume of the job image.
+func (rc *RunContext) imageToolCacheVolume(ctx context.Context, image string) (string, bool) {
+	logger := common.Logger(ctx)
+	id, err := containerImageID(ctx, image, rc.Config.ContainerArchitecture)
+	if err != nil {
+		logger.Debugf("Cannot inspect image %s: %v", image, err)
+		return "", false
+	}
+	volume, ok := toolCacheVolumeFor(id)
+	if !ok {
+		logger.Debugf("Unexpected ID %q of image %s", id, image)
+	}
+	return volume, ok
 }
 
 func (rc *RunContext) execJobContainer(cmd []string, env map[string]string, user, workdir string) common.Executor {
