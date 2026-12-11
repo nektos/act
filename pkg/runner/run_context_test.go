@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"os"
+	"path"
 	"regexp"
 	"runtime"
 	"sort"
@@ -417,17 +418,19 @@ func TestGetBindsAndMountsToolCacheVolume(t *testing.T) {
 
 	t.Run("a workflow volume at the tool cache path is the only mount there", func(t *testing.T) {
 		for _, volume := range []string{"act-toolcache", "my-tools"} {
-			for _, selected := range []string{"", imageVolume} {
-				rc := newToolCacheRC(t, []string{volume + ":/opt/hostedtoolcache"})
-				rc.toolCacheVolume = selected
-				_, mounts := rc.GetBindsAndMounts()
-				var atToolCache []string
-				for name, target := range mounts {
-					if target == "/opt/hostedtoolcache" {
-						atToolCache = append(atToolCache, name)
+			for _, target := range []string{"/opt/hostedtoolcache", "/opt/hostedtoolcache/"} {
+				for _, selected := range []string{"", imageVolume} {
+					rc := newToolCacheRC(t, []string{volume + ":" + target})
+					rc.toolCacheVolume = selected
+					_, mounts := rc.GetBindsAndMounts()
+					var atToolCache []string
+					for name, target := range mounts {
+						if path.Clean(target) == "/opt/hostedtoolcache" {
+							atToolCache = append(atToolCache, name)
+						}
 					}
+					assert.Equal(t, []string{volume}, atToolCache, "%s:%s, selected %q", volume, target, selected)
 				}
-				assert.Equal(t, []string{volume}, atToolCache, "%s, selected %q", volume, selected)
 			}
 		}
 	})
@@ -491,6 +494,21 @@ func TestSelectToolCacheVolume(t *testing.T) {
 			reuse:      true,
 			mounts:     map[string]string{"act-toolcache": "/opt/hostedtoolcache"},
 			wantMounts: map[string]string{"act-toolcache": "/opt/hostedtoolcache"},
+			wantVolume: "act-toolcache",
+		},
+		{
+			name:       "workflow volume of another name at the tool cache path is the volume of the job",
+			volumes:    []string{"my-tools:/opt/hostedtoolcache"},
+			reuse:      true,
+			mounts:     map[string]string{"my-tools": "/opt/hostedtoolcache"},
+			wantMounts: map[string]string{"my-tools": "/opt/hostedtoolcache"},
+			wantVolume: "my-tools",
+		},
+		{
+			name:       "workflow volume at the tool cache path with a trailing slash stays",
+			volumes:    []string{"act-toolcache:/opt/hostedtoolcache/"},
+			mounts:     map[string]string{"act-toolcache": "/opt/hostedtoolcache/"},
+			wantMounts: map[string]string{"act-toolcache": "/opt/hostedtoolcache/"},
 			wantVolume: "act-toolcache",
 		},
 		{
@@ -589,6 +607,13 @@ func TestSelectToolCacheVolume(t *testing.T) {
 			assert.Equal(t, tt.wantMounts, mounts)
 			assert.Equal(t, tt.wantVolume, rc.toolCacheVolumeName())
 			assert.Equal(t, tt.wantVolume, child.toolCacheVolumeName())
+
+			// A composite action's RunContext has an empty job, so it mounts only
+			// what the job recorded.
+			composite := newToolCacheRC(t, nil)
+			composite.Parent = rc
+			_, compositeMounts := composite.GetBindsAndMounts()
+			assert.Equal(t, "/opt/hostedtoolcache", compositeMounts[tt.wantVolume])
 		})
 	}
 }

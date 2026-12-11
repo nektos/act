@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -154,7 +155,7 @@ func (rc *RunContext) GetBindsAndMounts() ([]string, map[string]string) {
 	mounts := map[string]string{
 		name + "-env": ext.GetActPath(),
 	}
-	if !rc.workflowMountsToolCache() {
+	if _, ok := rc.workflowToolCacheVolume(); !ok {
 		mounts[rc.toolCacheVolumeName()] = toolCachePath
 	}
 
@@ -504,34 +505,37 @@ var (
 	containerMountedVolume = container.MountedVolume
 )
 
-// workflowMountsToolCache reports whether the job's container.volumes mounts a
-// named volume at the tool cache path. act then mounts no tool cache volume of
-// its own: Docker rejects two mounts at one path.
-func (rc *RunContext) workflowMountsToolCache() bool {
+// workflowToolCacheVolume returns the named volume that the job's
+// container.volumes mounts at the tool cache path, if there is one. act then
+// mounts no tool cache volume of its own: Docker rejects two mounts at one path.
+func (rc *RunContext) workflowToolCacheVolume() (string, bool) {
 	if rc.Run == nil {
-		return false
+		return "", false
 	}
 	job := rc.Run.Job()
 	if job == nil {
-		return false
+		return "", false
 	}
 	c := job.Container()
 	if c == nil {
-		return false
+		return "", false
 	}
 	for _, v := range c.Volumes {
-		// GetBindsAndMounts mounts these as named volumes.
-		if _, target, ok := strings.Cut(v, ":"); ok && !filepath.IsAbs(v) && target == toolCachePath {
-			return true
+		// GetBindsAndMounts mounts these as named volumes. Docker cleans the
+		// target, so "/opt/hostedtoolcache/" is the same path.
+		if name, target, ok := strings.Cut(v, ":"); ok && !filepath.IsAbs(v) && path.Clean(target) == toolCachePath {
+			return name, true
 		}
 	}
-	return false
+	return "", false
 }
 
 // selectToolCacheVolume picks the tool cache volume of the job once its image
 // is pulled:
 //
-//   - a volume that container.volumes mounts at the tool cache path stays;
+//   - a volume that container.volumes mounts at the tool cache path stays, and
+//     composite actions, whose RunContext has no container.volumes, mount it
+//     too;
 //   - a job container that --reuse keeps has the volume it was created with, and
 //     the containers of docker actions mount that one;
 //   - otherwise the job gets the volume of its image;
@@ -543,8 +547,9 @@ func (rc *RunContext) workflowMountsToolCache() bool {
 func (rc *RunContext) selectToolCacheVolume(image string, mounts map[string]string) common.Executor {
 	return func(ctx context.Context) error {
 		logger := common.Logger(ctx)
-		if rc.workflowMountsToolCache() {
-			logger.Debugf("container.volumes mounts a volume at %s", toolCachePath)
+		if volume, ok := rc.workflowToolCacheVolume(); ok {
+			rc.toolCacheVolume = volume
+			logger.Debugf("Using tool cache volume %s from container.volumes", volume)
 			return nil
 		}
 		volume, reused, err := rc.reusedToolCacheVolume(ctx)
