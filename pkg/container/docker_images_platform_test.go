@@ -132,6 +132,107 @@ func TestExtractFromImageEnvUsesRequestedPlatform(t *testing.T) {
 	assert.Equal(t, 1, cli.call)
 }
 
+func TestImageIDUsesRequestedPlatform(t *testing.T) {
+	const (
+		indexID    = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+		platformID = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	)
+	withID := func(id string) client.ImageInspectResult {
+		return client.ImageInspectResult{InspectResponse: image.InspectResponse{ID: id}}
+	}
+	// The containerd image store answers an unscoped inspect with the index ID
+	// and the os/arch it picks for this host.
+	unscoped := client.ImageInspectResult{InspectResponse: image.InspectResponse{ID: indexID, Os: "linux", Architecture: "amd64"}}
+	// moby client.requiresVersion text for ImageInspectWithPlatform on API < 1.49.
+	unsupported := errors.New(`"platform" requires API version 1.49, but the Docker daemon API version is 1.48`)
+
+	tests := []struct {
+		name         string
+		platform     string
+		steps        []fakeInspectStep
+		want         string
+		wantPlatform string
+		wantErr      error
+	}{
+		{
+			name:         "platform inspect",
+			platform:     "linux/amd64",
+			steps:        []fakeInspectStep{{opts: 1, res: withID(platformID)}},
+			want:         platformID,
+			wantPlatform: "linux/amd64",
+		},
+		{
+			name:         "api older than 1.49 falls back to unscoped inspect and keeps the requested platform",
+			platform:     "linux/arm64",
+			steps:        []fakeInspectStep{{opts: 1, err: unsupported}, {opts: 0, res: unscoped}},
+			want:         indexID,
+			wantPlatform: "linux/arm64",
+		},
+		{
+			name:         "empty platform inspects for the platform of the image",
+			platform:     "",
+			steps:        []fakeInspectStep{{opts: 0, res: unscoped}, {opts: 1, res: withID(platformID)}},
+			want:         platformID,
+			wantPlatform: "linux/amd64",
+		},
+		{
+			name:         "any is the same as empty",
+			platform:     "any",
+			steps:        []fakeInspectStep{{opts: 0, res: unscoped}, {opts: 1, res: withID(platformID)}},
+			want:         platformID,
+			wantPlatform: "linux/amd64",
+		},
+		{
+			name:         "empty platform keeps the unscoped ID when the platform inspect fails",
+			platform:     "",
+			steps:        []fakeInspectStep{{opts: 0, res: unscoped}, {opts: 1, err: errors.New("no such platform")}},
+			want:         indexID,
+			wantPlatform: "linux/amd64",
+		},
+		{
+			name:         "empty platform on api older than 1.49",
+			platform:     "",
+			steps:        []fakeInspectStep{{opts: 0, res: unscoped}, {opts: 1, err: unsupported}, {opts: 0, res: unscoped}},
+			want:         indexID,
+			wantPlatform: "linux/amd64",
+		},
+		{
+			name:     "image without a platform",
+			platform: "",
+			steps:    []fakeInspectStep{{opts: 0, res: withID(indexID)}},
+			want:     indexID,
+		},
+		{
+			name:     "missing image is an error",
+			platform: "linux/amd64",
+			steps:    []fakeInspectStep{{opts: 1, err: cerrdefs.ErrNotFound}},
+			wantErr:  cerrdefs.ErrNotFound,
+		},
+		{
+			name:     "missing image without a platform is an error",
+			platform: "",
+			steps:    []fakeInspectStep{{opts: 0, err: cerrdefs.ErrNotFound}},
+			wantErr:  cerrdefs.ErrNotFound,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cli := &fakeImageAPI{t: t, steps: tt.steps}
+			got, platform, err := imageID(context.Background(), cli, "alpine:3.21", tt.platform)
+			if tt.wantErr != nil {
+				assert.ErrorIs(t, err, tt.wantErr)
+				assert.Empty(t, got)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+			assert.Equal(t, tt.wantPlatform, platform)
+			assert.Equal(t, len(tt.steps), cli.call)
+		})
+	}
+}
+
 type fakeInspectStep struct {
 	opts int
 	res  client.ImageInspectResult

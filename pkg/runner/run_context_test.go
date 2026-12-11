@@ -2,9 +2,12 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
+	"path"
 	"regexp"
 	"runtime"
 	"sort"
@@ -19,6 +22,7 @@ import (
 
 	log "github.com/sirupsen/logrus"
 	assert "github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	yaml "gopkg.in/yaml.v3"
 )
 
@@ -338,6 +342,291 @@ func TestRunContext_GetBindsAndMounts(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestToolCacheVolumeFor(t *testing.T) {
+	const id = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	tests := []struct {
+		id       string
+		platform string
+		want     string
+		wantOK   bool
+	}{
+		{id, "linux/amd64", "act-toolcache-0123456789ab-linux-amd64", true},
+		{id, "linux/arm64", "act-toolcache-0123456789ab-linux-arm64", true},
+		{"sha256:0123456789ab", "linux/amd64", "act-toolcache-0123456789ab-linux-amd64", true},
+		{"", "linux/amd64", "", false},
+		{"0123456789abcdef0123456789abcdef", "linux/amd64", "", false},
+		{"sha256:0123456789a", "linux/amd64", "", false},
+		{"sha256:0123456789AB", "linux/amd64", "", false},
+		{"sha256:../../etc/pas", "linux/amd64", "", false},
+		{"sha512:0123456789abcdef", "linux/amd64", "", false},
+		{id, "", "", false},
+		{id, "amd64", "", false},
+		{id, "linux/", "", false},
+		{id, "/amd64", "", false},
+		{id, "linux/arm/v7", "", false},
+		{id, "Linux/AMD64", "", false},
+		{id, "linux/../x", "", false},
+	}
+	for _, tt := range tests {
+		got, ok := toolCacheVolumeFor(tt.id, tt.platform)
+		assert.Equal(t, tt.wantOK, ok, "%s %s", tt.id, tt.platform)
+		assert.Equal(t, tt.want, got, "%s %s", tt.id, tt.platform)
+	}
+}
+
+// newToolCacheRC returns a RunContext whose job has these container.volumes.
+func newToolCacheRC(t *testing.T, volumes []string) *RunContext {
+	t.Helper()
+	job := &model.Job{}
+	if volumes != nil {
+		require.NoError(t, job.RawContainer.Encode(map[string]any{"image": "node:24", "volumes": volumes}))
+	}
+	return &RunContext{
+		Name:   "TestRCName",
+		Run:    &model.Run{JobID: "job1", Workflow: &model.Workflow{Name: "TestWorkflowName", Jobs: map[string]*model.Job{"job1": job}}},
+		Config: &Config{},
+	}
+}
+
+func TestGetBindsAndMountsToolCacheVolume(t *testing.T) {
+	const imageVolume = "act-toolcache-0123456789ab-linux-amd64"
+
+	t.Run("shared volume until the image is known", func(t *testing.T) {
+		_, mounts := newToolCacheRC(t, nil).GetBindsAndMounts()
+		assert.Equal(t, "/opt/hostedtoolcache", mounts["act-toolcache"])
+	})
+
+	t.Run("volume of the job image", func(t *testing.T) {
+		rc := newToolCacheRC(t, nil)
+		rc.toolCacheVolume = imageVolume
+		_, mounts := rc.GetBindsAndMounts()
+		assert.Equal(t, "/opt/hostedtoolcache", mounts[imageVolume])
+		assert.NotContains(t, mounts, "act-toolcache")
+	})
+
+	t.Run("composite actions use the volume of their job", func(t *testing.T) {
+		parent := newToolCacheRC(t, nil)
+		parent.toolCacheVolume = imageVolume
+		child := newToolCacheRC(t, nil)
+		child.Parent = parent
+		_, mounts := child.GetBindsAndMounts()
+		assert.Equal(t, "/opt/hostedtoolcache", mounts[imageVolume])
+		assert.NotContains(t, mounts, "act-toolcache")
+	})
+
+	t.Run("a workflow volume at the tool cache path is the only mount there", func(t *testing.T) {
+		for _, volume := range []string{"act-toolcache", "my-tools"} {
+			for _, target := range []string{"/opt/hostedtoolcache", "/opt/hostedtoolcache/"} {
+				for _, selected := range []string{"", imageVolume} {
+					rc := newToolCacheRC(t, []string{volume + ":" + target})
+					rc.toolCacheVolume = selected
+					_, mounts := rc.GetBindsAndMounts()
+					var atToolCache []string
+					for name, target := range mounts {
+						if path.Clean(target) == "/opt/hostedtoolcache" {
+							atToolCache = append(atToolCache, name)
+						}
+					}
+					assert.Equal(t, []string{volume}, atToolCache, "%s:%s, selected %q", volume, target, selected)
+				}
+			}
+		}
+	})
+
+	t.Run("a workflow volume named act-toolcache at another path", func(t *testing.T) {
+		rc := newToolCacheRC(t, []string{"act-toolcache:/custom"})
+		_, mounts := rc.GetBindsAndMounts()
+		assert.Equal(t, "/custom", mounts["act-toolcache"])
+
+		rc.toolCacheVolume = imageVolume
+		_, mounts = rc.GetBindsAndMounts()
+		assert.Equal(t, "/custom", mounts["act-toolcache"])
+		assert.Equal(t, "/opt/hostedtoolcache", mounts[imageVolume])
+	})
+}
+
+func TestSelectToolCacheVolume(t *testing.T) {
+	const (
+		imageID     = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+		imageVolume = "act-toolcache-0123456789ab-linux-amd64"
+		olderVolume = "act-toolcache-aaaaaaaaaaaa-linux-amd64"
+	)
+	shared := map[string]string{"act-toolcache": "/opt/hostedtoolcache", "other": "/other"}
+	inspectErr := errors.New("inspect failed")
+
+	type existing struct {
+		volume string
+		exists bool
+		err    error
+	}
+	tests := []struct {
+		name       string
+		volumes    []string // container.volumes of the job
+		reuse      bool
+		existing   *existing // nil: the job container must not be inspected
+		imageID    string    // "": the image must not be inspected
+		imageErr   error
+		mounts     map[string]string
+		wantMounts map[string]string
+		wantVolume string
+		wantErr    error
+	}{
+		{
+			name:       "volume of the image",
+			imageID:    imageID,
+			mounts:     shared,
+			wantMounts: map[string]string{imageVolume: "/opt/hostedtoolcache", "other": "/other"},
+			wantVolume: imageVolume,
+		},
+		{
+			name:       "workflow volume of the same name at another path stays",
+			volumes:    []string{"act-toolcache:/custom"},
+			imageID:    imageID,
+			mounts:     map[string]string{"act-toolcache": "/custom"},
+			wantMounts: map[string]string{"act-toolcache": "/custom", imageVolume: "/opt/hostedtoolcache"},
+			wantVolume: imageVolume,
+		},
+		{
+			name:       "workflow volume at the tool cache path stays",
+			volumes:    []string{"act-toolcache:/opt/hostedtoolcache"},
+			reuse:      true,
+			mounts:     map[string]string{"act-toolcache": "/opt/hostedtoolcache"},
+			wantMounts: map[string]string{"act-toolcache": "/opt/hostedtoolcache"},
+			wantVolume: "act-toolcache",
+		},
+		{
+			name:       "workflow volume of another name at the tool cache path is the volume of the job",
+			volumes:    []string{"my-tools:/opt/hostedtoolcache"},
+			reuse:      true,
+			mounts:     map[string]string{"my-tools": "/opt/hostedtoolcache"},
+			wantMounts: map[string]string{"my-tools": "/opt/hostedtoolcache"},
+			wantVolume: "my-tools",
+		},
+		{
+			name:       "workflow volume at the tool cache path with a trailing slash stays",
+			volumes:    []string{"act-toolcache:/opt/hostedtoolcache/"},
+			mounts:     map[string]string{"act-toolcache": "/opt/hostedtoolcache/"},
+			wantMounts: map[string]string{"act-toolcache": "/opt/hostedtoolcache/"},
+			wantVolume: "act-toolcache",
+		},
+		{
+			name:       "unusable image ID keeps the shared volume",
+			imageID:    "sha512:0123456789abcdef",
+			mounts:     shared,
+			wantMounts: shared,
+			wantVolume: "act-toolcache",
+		},
+		{
+			name:       "image that cannot be inspected keeps the shared volume",
+			imageID:    imageID,
+			imageErr:   inspectErr,
+			mounts:     shared,
+			wantMounts: shared,
+			wantVolume: "act-toolcache",
+		},
+		{
+			name:       "reused job container keeps the shared volume",
+			reuse:      true,
+			existing:   &existing{volume: "act-toolcache", exists: true},
+			mounts:     shared,
+			wantMounts: shared,
+			wantVolume: "act-toolcache",
+		},
+		{
+			name:       "reused job container keeps the volume of an older image",
+			reuse:      true,
+			existing:   &existing{volume: olderVolume, exists: true},
+			mounts:     shared,
+			wantMounts: map[string]string{olderVolume: "/opt/hostedtoolcache", "other": "/other"},
+			wantVolume: olderVolume,
+		},
+		{
+			name:       "reused job container without a tool cache volume keeps the shared volume",
+			reuse:      true,
+			existing:   &existing{exists: true},
+			mounts:     shared,
+			wantMounts: shared,
+			wantVolume: "act-toolcache",
+		},
+		{
+			name:       "reuse without a job container takes the volume of the image",
+			reuse:      true,
+			existing:   &existing{},
+			imageID:    imageID,
+			mounts:     shared,
+			wantMounts: map[string]string{imageVolume: "/opt/hostedtoolcache", "other": "/other"},
+			wantVolume: imageVolume,
+		},
+		{
+			name:       "reuse with a job container that cannot be inspected fails",
+			reuse:      true,
+			existing:   &existing{err: inspectErr},
+			mounts:     shared,
+			wantMounts: shared,
+			wantVolume: "act-toolcache",
+			wantErr:    inspectErr,
+		},
+	}
+
+	origContainerImageID, origContainerMountedVolume := containerImageID, containerMountedVolume
+	defer func() { containerImageID, containerMountedVolume = origContainerImageID, origContainerMountedVolume }()
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rc := newToolCacheRC(t, tt.volumes)
+			rc.Config = &Config{ContainerArchitecture: "linux/amd64", ReuseContainers: tt.reuse}
+			child := &RunContext{Config: &Config{}, Parent: rc}
+			containerMountedVolume = func(_ context.Context, name string, target string) (string, bool, error) {
+				if tt.existing == nil {
+					t.Error("the job container was inspected")
+					return "", false, nil
+				}
+				assert.Equal(t, rc.jobContainerName(), name)
+				assert.Equal(t, "/opt/hostedtoolcache", target)
+				return tt.existing.volume, tt.existing.exists, tt.existing.err
+			}
+			containerImageID = func(_ context.Context, image string, platform string) (string, string, error) {
+				if tt.imageID == "" {
+					t.Error("the image was inspected")
+				}
+				assert.Equal(t, "catthehacker/ubuntu:act-latest", image)
+				assert.Equal(t, "linux/amd64", platform)
+				return tt.imageID, platform, tt.imageErr
+			}
+			mounts := maps.Clone(tt.mounts)
+
+			err := rc.selectToolCacheVolume("catthehacker/ubuntu:act-latest", mounts)(context.Background())
+
+			if tt.wantErr != nil {
+				assert.ErrorIs(t, err, tt.wantErr)
+			} else {
+				assert.NoError(t, err)
+			}
+			assert.Equal(t, tt.wantMounts, mounts)
+			assert.Equal(t, tt.wantVolume, rc.toolCacheVolumeName())
+			assert.Equal(t, tt.wantVolume, child.toolCacheVolumeName())
+
+			// A composite action's RunContext has an empty job, so it mounts only
+			// what the job recorded.
+			composite := newToolCacheRC(t, nil)
+			composite.Parent = rc
+			_, compositeMounts := composite.GetBindsAndMounts()
+			assert.Equal(t, "/opt/hostedtoolcache", compositeMounts[tt.wantVolume])
+		})
+	}
+}
+
+func TestSelectToolCacheVolumeKeepsTheSharedVolumeWithoutAnImage(t *testing.T) {
+	rc := &RunContext{Config: &Config{}}
+	mounts := map[string]string{"act-toolcache": "/opt/hostedtoolcache"}
+
+	err := rc.selectToolCacheVolume("nektos/act-image-that-does-not-exist:never", mounts)(context.Background())
+
+	assert.NoError(t, err)
+	assert.Equal(t, map[string]string{"act-toolcache": "/opt/hostedtoolcache"}, mounts)
+	assert.Equal(t, "act-toolcache", rc.toolCacheVolumeName())
 }
 
 func TestGetGitHubContext(t *testing.T) {

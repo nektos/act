@@ -17,6 +17,18 @@ func ImageExistsLocally(ctx context.Context, imageName string, platform string) 
 	return false, errors.New("Unsupported Operation")
 }
 
+// ImageID returns the ID of a local image for a platform, and the platform it
+// used.
+func ImageID(ctx context.Context, imageName string, platform string) (string, string, error) {
+	return "", "", errors.New("Unsupported Operation")
+}
+
+// MountedVolume reports whether a container exists and returns the name of the
+// volume it mounts at target.
+func MountedVolume(ctx context.Context, containerName string, target string) (string, bool, error) {
+	return "", false, errors.New("Unsupported Operation")
+}
+
 // RemoveImage removes image from local store, the function is used to run different
 // container image architectures
 func RemoveImage(ctx context.Context, imageName string, force bool, pruneChildren bool) (bool, error) {
