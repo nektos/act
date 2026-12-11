@@ -518,8 +518,10 @@ func TestFetchFailureIsJobFailure(t *testing.T) {
 
 func TestRunEventHostEnvironment(t *testing.T) {
 	shardSkip(t)
+	t.Run("self-repository", testSelfRepositoryReferencesAcrossRepositories)
+	t.Run("self-repository-local", testLocalSelfRepositoryAction)
 	if testing.Short() {
-		t.Skip("skipping integration test")
+		return
 	}
 
 	ctx := context.Background()

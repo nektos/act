@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"regexp"
 	"strings"
 	"sync"
@@ -17,7 +18,17 @@ import (
 )
 
 func newLocalReusableWorkflowExecutor(rc *RunContext) common.Executor {
-	return newReusableWorkflowExecutor(rc, rc.Config.Workdir, rc.Run.Job().Uses)
+	uses := rc.Run.Job().Uses
+	if workflow, self := strings.CutPrefix(uses, "$/"); self {
+		return func(ctx context.Context) error {
+			source, err := rc.selfRepository(ctx)
+			if err != nil {
+				return err
+			}
+			return runRepositoryWorkflow(ctx, rc, source, workflow)
+		}
+	}
+	return newReusableWorkflowExecutor(rc, rc.Config.Workdir, uses)
 }
 
 func newRemoteReusableWorkflowExecutor(rc *RunContext) common.Executor {
@@ -38,10 +49,22 @@ func newRemoteReusableWorkflowExecutor(rc *RunContext) common.Executor {
 		return newActionCacheReusableWorkflowExecutor(rc, filename, remoteReusableWorkflow)
 	}
 
-	return common.NewPipelineExecutor(
-		newMutexExecutor(cloneIfRequired(rc, *remoteReusableWorkflow, workflowDir)),
-		newReusableWorkflowExecutor(rc, workflowDir, fmt.Sprintf("./.github/workflows/%s", remoteReusableWorkflow.Filename)),
-	)
+	return func(ctx context.Context) error {
+		err := newMutexExecutor(cloneIfRequired(rc, *remoteReusableWorkflow, workflowDir))(ctx)
+		if err != nil {
+			return err
+		}
+		_, sha, err := git.FindGitRevision(ctx, workflowDir)
+		if err != nil {
+			return err
+		}
+		source := &repositorySource{
+			directory:  workflowDir,
+			repository: remoteReusableWorkflow.Org + "/" + remoteReusableWorkflow.Repo,
+			sha:        sha,
+		}
+		return runRepositoryWorkflow(ctx, rc, source, ".github/workflows/"+remoteReusableWorkflow.Filename)
+	}
 }
 
 func newActionCacheReusableWorkflowExecutor(rc *RunContext, filename string, remoteReusableWorkflow *remoteReusableWorkflow) common.Executor {
@@ -52,31 +75,37 @@ func newActionCacheReusableWorkflowExecutor(rc *RunContext, filename string, rem
 		if err != nil {
 			return err
 		}
-		archive, err := rc.Config.ActionCache.GetTarArchive(ctx, filename, sha, fmt.Sprintf(".github/workflows/%s", remoteReusableWorkflow.Filename))
-		if err != nil {
-			return err
+		source := &repositorySource{
+			repository: remoteReusableWorkflow.Org + "/" + remoteReusableWorkflow.Repo,
+			cacheKey:   filename,
+			sha:        sha,
 		}
-		defer archive.Close()
-		treader := tar.NewReader(archive)
-		if _, err = treader.Next(); err != nil {
-			return err
-		}
-		planner, err := model.NewSingleWorkflowPlanner(remoteReusableWorkflow.Filename, treader)
-		if err != nil {
-			return err
-		}
-		plan, err := planner.PlanEvent("workflow_call")
-		if err != nil {
-			return err
-		}
-
-		runner, err := NewReusableWorkflowRunner(rc)
-		if err != nil {
-			return err
-		}
-
-		return runner.NewPlanExecutor(plan)(ctx)
+		return runRepositoryWorkflow(ctx, rc, source, ".github/workflows/"+remoteReusableWorkflow.Filename)
 	}
+}
+
+func runRepositoryWorkflow(ctx context.Context, rc *RunContext, source *repositorySource, workflow string) error {
+	if !isLocalActionPath(workflow) {
+		return fmt.Errorf("workflow path %q resolves outside its repository", workflow)
+	}
+	planner, err := repositoryWorkflowPlanner(ctx, rc.Config.ActionCache, source, workflow)
+	if err != nil {
+		return err
+	}
+	return runReusableWorkflow(ctx, rc, source, planner)
+}
+
+func repositoryWorkflowPlanner(ctx context.Context, cache ActionCache, source *repositorySource, workflow string) (model.WorkflowPlanner, error) {
+	file, err := source.archive(ctx, cache, workflow)
+	if err != nil {
+		return nil, fmt.Errorf("read reusable workflow %q at %s: %w", workflow, source.sha, err)
+	}
+	defer file.Close()
+	archive := tar.NewReader(file)
+	if _, err := archive.Next(); err != nil {
+		return nil, fmt.Errorf("read reusable workflow %q at %s: %w", workflow, source.sha, err)
+	}
+	return model.NewSingleWorkflowPlanner(path.Base(workflow), archive)
 }
 
 var (
@@ -124,24 +153,31 @@ func newReusableWorkflowExecutor(rc *RunContext, directory string, workflow stri
 			return err
 		}
 
-		plan, err := planner.PlanEvent("workflow_call")
-		if err != nil {
-			return err
-		}
-
-		runner, err := NewReusableWorkflowRunner(rc)
-		if err != nil {
-			return err
-		}
-
-		return runner.NewPlanExecutor(plan)(ctx)
+		return runReusableWorkflow(ctx, rc, nil, planner)
 	}
 }
 
+func runReusableWorkflow(ctx context.Context, rc *RunContext, source *repositorySource, planner model.WorkflowPlanner) error {
+	plan, err := planner.PlanEvent("workflow_call")
+	if err != nil {
+		return err
+	}
+	runner, err := newReusableWorkflowRunner(rc, source)
+	if err != nil {
+		return err
+	}
+	return runner.NewPlanExecutor(plan)(ctx)
+}
+
 func NewReusableWorkflowRunner(rc *RunContext) (Runner, error) {
+	return newReusableWorkflowRunner(rc, nil)
+}
+
+func newReusableWorkflowRunner(rc *RunContext, source *repositorySource) (Runner, error) {
 	runner := &runnerImpl{
 		config:    rc.Config,
 		eventJSON: rc.EventJSON,
+		source:    source,
 		caller: &caller{
 			runContext: rc,
 		},

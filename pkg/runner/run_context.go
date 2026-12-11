@@ -33,6 +33,7 @@ import (
 
 // RunContext contains info about current job
 type RunContext struct {
+	source              *repositorySource
 	Name                string
 	Config              *Config
 	Matrix              map[string]interface{}

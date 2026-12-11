@@ -1,0 +1,17 @@
+name: nested
+on: workflow_call
+jobs:
+  check:
+    runs-on: self-hosted
+    steps:
+      - uses: actions/checkout@v6
+      - uses: $/.github/actions/helper
+      - if: runner.os != 'Windows'
+        run: test "$(cat "$GITHUB_WORKSPACE/result")" = pinned
+        shell: bash
+      - if: runner.os == 'Windows'
+        run: |
+          if ((Get-Content -Raw (Join-Path $env:GITHUB_WORKSPACE result)).Trim() -ne 'pinned') {
+            throw 'Expected content from the pinned action'
+          }
+        shell: pwsh

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -31,6 +32,11 @@ type stepActionRemote struct {
 	remoteAction        *remoteAction
 	cacheDir            string
 	resolvedSha         string
+	clonedSha           string
+	clonedRevisionErr   error
+	selfSource          *repositorySource
+	selfInvocation      string
+	selfMaterialized    bool
 }
 
 var (
@@ -44,6 +50,9 @@ func (sar *stepActionRemote) prepareActionExecutor() common.Executor {
 			return nil
 		}
 
+		if actionPath, self := strings.CutPrefix(sar.Step.Uses, "$/"); self {
+			return sar.prepareSelfAction(ctx, actionPath)
+		}
 		sar.remoteAction = newRemoteAction(sar.Step.Uses)
 		if sar.remoteAction == nil {
 			return fmt.Errorf("Expected format {org}/{repo}[/path]@ref. Actual '%s' Input string was not in a correct format", sar.Step.Uses)
@@ -75,36 +84,10 @@ func (sar *stepActionRemote) prepareActionExecutor() common.Executor {
 				return fmt.Errorf("failed to fetch \"%s\" version \"%s\": %w", repoURL, repoRef, err)
 			}
 
-			remoteReader := func(ctx context.Context) actionYamlReader {
-				return func(filename string) (io.Reader, io.Closer, error) {
-					spath := path.Join(sar.remoteAction.Path, filename)
-					for i := 0; i < maxSymlinkDepth; i++ {
-						tars, err := cache.GetTarArchive(ctx, sar.cacheDir, sar.resolvedSha, spath)
-						if err != nil {
-							return nil, nil, os.ErrNotExist
-						}
-						treader := tar.NewReader(tars)
-						header, err := treader.Next()
-						if err != nil {
-							return nil, nil, os.ErrNotExist
-						}
-						if header.FileInfo().Mode()&os.ModeSymlink == os.ModeSymlink {
-							spath, err = symlinkJoin(spath, header.Linkname, ".")
-							if err != nil {
-								return nil, nil, err
-							}
-						} else {
-							return treader, tars, nil
-						}
-					}
-					return nil, nil, fmt.Errorf("max depth %d of symlinks exceeded while reading %s", maxSymlinkDepth, spath)
-				}
-			}
-
-			return sar.readRemoteAction(ctx, sar.resolvedSha, remoteReader(ctx))
+			return sar.readRemoteAction(ctx, sar.resolvedSha, sar.cachedActionReader(ctx))
 		}
 
-		actionDir := fmt.Sprintf("%s/%s", sar.RunContext.ActionCacheDir(), safeFilename(sar.Step.Uses))
+		actionDir := sar.actionDir()
 		gitClone := stepActionRemoteNewCloneExecutor(git.NewGitCloneExecutorInput{
 			URL:         sar.remoteAction.CloneURL(),
 			Ref:         sar.remoteAction.Ref,
@@ -131,10 +114,98 @@ func (sar *stepActionRemote) prepareActionExecutor() common.Executor {
 		return common.NewPipelineExecutor(
 			ntErr,
 			func(ctx context.Context) error {
-				return sar.readRemoteAction(ctx, actionDir, remoteReader(ctx))
+				if err := sar.readRemoteAction(ctx, actionDir, remoteReader(ctx)); err != nil {
+					return err
+				}
+				if sar.action != nil && sar.action.Runs.Using.IsComposite() {
+					_, sar.clonedSha, sar.clonedRevisionErr = git.FindGitRevision(ctx, actionDir)
+				}
+				return nil
 			},
 		)(ctx)
 	}
+}
+
+func (sar *stepActionRemote) prepareSelfAction(ctx context.Context, actionPath string) error {
+	if strings.HasPrefix(actionPath, "/") || strings.ContainsAny(actionPath, "@\\") || !isLocalActionPath(actionPath) {
+		return fmt.Errorf("invalid self-repository action path %q", sar.Step.Uses)
+	}
+	if actionPath = path.Clean(actionPath); actionPath == "." {
+		actionPath = ""
+	}
+	source, err := sar.RunContext.selfRepository(ctx)
+	if err != nil {
+		return err
+	}
+	sar.selfSource = source
+	sar.selfInvocation = getScriptName(sar.RunContext, sar.Step)
+	org, repo, _ := strings.Cut(source.repository, "/")
+	sar.remoteAction = &remoteAction{Org: org, Repo: repo, Path: actionPath, Ref: source.sha}
+	return sar.readRemoteAction(ctx, sar.actionDir(), sar.cachedActionReader(ctx))
+}
+
+func (sar *stepActionRemote) cachedActionReader(ctx context.Context) actionYamlReader {
+	return func(filename string) (io.Reader, io.Closer, error) {
+		actionFile := path.Join(sar.remoteAction.Path, filename)
+		for i := 0; i < maxSymlinkDepth; i++ {
+			archive, err := sar.actionArchive(ctx, actionFile)
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil, nil, os.ErrNotExist
+			}
+			if err != nil {
+				return nil, nil, fmt.Errorf("open action metadata %q for %s: %w", actionFile, sar.Step.Uses, err)
+			}
+			reader := tar.NewReader(archive)
+			header, err := reader.Next()
+			if err != nil {
+				_ = archive.Close()
+				if err == io.EOF || errors.Is(err, fs.ErrNotExist) {
+					return nil, nil, os.ErrNotExist
+				}
+				return nil, nil, fmt.Errorf("read action metadata %q for %s: %w", actionFile, sar.Step.Uses, err)
+			}
+			if header.FileInfo().Mode()&os.ModeSymlink == 0 {
+				return reader, archive, nil
+			}
+			_ = archive.Close()
+			actionFile, err = symlinkJoin(actionFile, header.Linkname, ".")
+			if err != nil {
+				return nil, nil, err
+			}
+		}
+		return nil, nil, fmt.Errorf("max depth %d of symlinks exceeded while reading %s", maxSymlinkDepth, actionFile)
+	}
+}
+
+func (sar *stepActionRemote) hasArchive() bool {
+	return sar.selfSource != nil || sar.cacheDir != ""
+}
+
+func (sar *stepActionRemote) actionArchive(ctx context.Context, prefix string) (io.ReadCloser, error) {
+	cache := sar.RunContext.Config.ActionCache
+	if sar.selfSource != nil {
+		return sar.selfSource.archive(ctx, cache, prefix)
+	}
+	return cache.GetTarArchive(ctx, sar.cacheDir, sar.resolvedSha, prefix)
+}
+
+func (sar *stepActionRemote) actionPath() string {
+	if sar.remoteAction != nil {
+		return sar.remoteAction.Path
+	}
+	if action := newRemoteAction(sar.Step.Uses); action != nil {
+		return action.Path
+	}
+	return ""
+}
+
+// actionDir gives the action a distinct destination under the job's act path.
+func (sar *stepActionRemote) actionDir() string {
+	name := safeFilename(sar.Step.Uses)
+	if sar.selfSource != nil {
+		name = sar.selfSource.actionDirectoryName(sar.remoteAction.Path, sar.selfInvocation)
+	}
+	return filepath.Join(sar.RunContext.ActionCacheDir(), name)
 }
 
 // rootedActionReader reads action files below actionDir/subPath without
@@ -156,7 +227,10 @@ func rootedActionReader(actionDir, subPath string) actionYamlReader {
 
 func (sar *stepActionRemote) readRemoteAction(ctx context.Context, actionDir string, reader actionYamlReader) error {
 	writer := fileWriter(os.WriteFile)
-	if info, statErr := os.Lstat(actionDir); statErr == nil && info.IsDir() {
+	if sar.selfSource != nil {
+		// An action reference must not create files in its source repository.
+		writer = func(string, []byte, fs.FileMode) error { return fs.ErrNotExist }
+	} else if info, statErr := os.Lstat(actionDir); statErr == nil && info.IsDir() {
 		writer = rootedWriter(actionDir)
 	}
 	actionModel, err := sar.readAction(ctx, sar.Step, actionDir, sar.remoteAction.Path, reader, writer)
@@ -193,7 +267,7 @@ func (sar *stepActionRemote) main() common.Executor {
 				return sar.RunContext.JobContainer.CopyDir(copyToPath, sar.RunContext.Config.Workdir+string(filepath.Separator)+".", sar.RunContext.Config.UseGitIgnore)(ctx)
 			}
 
-			actionDir := fmt.Sprintf("%s/%s", sar.RunContext.ActionCacheDir(), safeFilename(sar.Step.Uses))
+			actionDir := sar.actionDir()
 
 			return sar.runAction(sar, actionDir, sar.remoteAction)(ctx)
 		}),
@@ -214,7 +288,9 @@ func (sar *stepActionRemote) getGithubContext(ctx context.Context) *model.Github
 	// extend github context if we already have an initialized remoteAction
 	remoteAction := sar.remoteAction
 	if remoteAction != nil {
-		ghc.ActionRepository = fmt.Sprintf("%s/%s", remoteAction.Org, remoteAction.Repo)
+		if remoteAction.Org != "" && remoteAction.Repo != "" {
+			ghc.ActionRepository = remoteAction.Org + "/" + remoteAction.Repo
+		}
 		ghc.ActionRef = remoteAction.Ref
 	}
 
@@ -252,11 +328,27 @@ func (sar *stepActionRemote) getActionModel() *model.Action {
 
 func (sar *stepActionRemote) getCompositeRunContext(ctx context.Context) *RunContext {
 	if sar.compositeRunContext == nil {
-		actionDir := fmt.Sprintf("%s/%s", sar.RunContext.ActionCacheDir(), safeFilename(sar.Step.Uses))
+		actionDir := sar.actionDir()
 		actionLocation := path.Join(actionDir, sar.remoteAction.Path)
 		_, containerActionDir := getContainerActionPaths(sar.getStepModel(), actionLocation, sar.RunContext)
 
 		sar.compositeRunContext = newCompositeRunContext(ctx, sar.RunContext, sar, containerActionDir)
+		source := sar.selfSource
+		if source == nil {
+			source = &repositorySource{
+				repository: sar.remoteAction.Org + "/" + sar.remoteAction.Repo,
+				cacheKey:   sar.cacheDir,
+				sha:        sar.resolvedSha,
+			}
+			if sar.cacheDir == "" {
+				source.directory = sar.actionDir()
+				source.sha = sar.clonedSha
+				if sar.clonedRevisionErr != nil {
+					source.revisionErr = fmt.Errorf("find the cloned revision of action %s: %w", sar.Step.Uses, sar.clonedRevisionErr)
+				}
+			}
+		}
+		sar.compositeRunContext.source = source
 		sar.compositeSteps = sar.compositeRunContext.compositeExecutor(sar.action)
 	} else {
 		// Re-evaluate environment here. For remote actions the environment

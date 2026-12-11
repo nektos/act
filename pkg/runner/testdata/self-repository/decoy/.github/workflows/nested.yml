@@ -1,0 +1,8 @@
+name: wrong
+on: workflow_call
+jobs:
+  wrong:
+    runs-on: self-hosted
+    steps:
+      - run: exit 1
+        shell: ${{ runner.os == 'Windows' && 'pwsh' || 'bash' }}

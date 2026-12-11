@@ -1,0 +1,5 @@
+name: shared
+on: workflow_call
+jobs:
+  nested:
+    uses: $/.github/workflows/nested.yml

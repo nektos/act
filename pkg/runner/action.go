@@ -136,14 +136,21 @@ func maybeCopyToActionDir(ctx context.Context, step actionStep, actionDir string
 		containerActionDirCopy += `/`
 	}
 
-	if rc.Config != nil && rc.Config.ActionCache != nil {
-		raction := step.(*stepActionRemote)
-		ta, err := rc.Config.ActionCache.GetTarArchive(ctx, raction.cacheDir, raction.resolvedSha, "")
+	remote := step.(*stepActionRemote)
+	if remote.hasArchive() {
+		if remote.selfMaterialized {
+			return nil
+		}
+		ta, err := remote.actionArchive(ctx, "")
 		if err != nil {
 			return err
 		}
 		defer ta.Close()
-		return rc.JobContainer.CopyTarStream(ctx, containerActionDirCopy, ta)
+		if err := rc.JobContainer.CopyTarStream(ctx, containerActionDirCopy, ta); err != nil {
+			return err
+		}
+		remote.selfMaterialized = remote.selfSource != nil && !common.Dryrun(ctx)
+		return nil
 	}
 
 	if err := removeGitIgnore(ctx, actionDir); err != nil {
@@ -269,6 +276,10 @@ func execAsDocker(ctx context.Context, step actionStep, actionName, basedir, sub
 		if err != nil {
 			return err
 		}
+		usesArchive := false
+		if remote, ok := step.(*stepActionRemote); ok {
+			usesArchive = remote.hasArchive()
+		}
 		hostContext := contextDir
 		if !localAction {
 			hostContext, err = joinUnder(basedir, strings.TrimSuffix(contextDir, "/"))
@@ -278,7 +289,7 @@ func execAsDocker(ctx context.Context, step actionStep, actionName, basedir, sub
 		}
 		if localAction {
 			err = rejectHostContextEscape(localActionWorkspace(rc), contextDir)
-		} else if rc.Config.ActionCache == nil {
+		} else if !usesArchive {
 			err = rejectHostContextEscape(basedir, hostContext)
 		}
 		if err != nil {
@@ -314,9 +325,9 @@ func execAsDocker(ctx context.Context, step actionStep, actionName, basedir, sub
 					return err
 				}
 				defer buildContext.Close()
-			} else if rc.Config.ActionCache != nil {
+			} else if usesArchive {
 				rstep := step.(*stepActionRemote)
-				buildContext, err = rc.Config.ActionCache.GetTarArchive(ctx, rstep.cacheDir, rstep.resolvedSha, contextDir)
+				buildContext, err = rstep.actionArchive(ctx, contextDir)
 				if err != nil {
 					return err
 				}
@@ -552,8 +563,8 @@ func runPreStep(step actionStep) common.Executor {
 		var actionPath string
 		var remoteAction *stepActionRemote
 		if remote, ok := step.(*stepActionRemote); ok {
-			actionPath = newRemoteAction(stepModel.Uses).Path
-			actionDir = fmt.Sprintf("%s/%s", rc.ActionCacheDir(), safeFilename(stepModel.Uses))
+			actionPath = remote.actionPath()
+			actionDir = remote.actionDir()
 			remoteAction = remote
 		} else {
 			var resolveErr error
@@ -660,8 +671,8 @@ func runPostStep(step actionStep) common.Executor {
 		var actionPath string
 		var remoteAction *stepActionRemote
 		if remote, ok := step.(*stepActionRemote); ok {
-			actionPath = newRemoteAction(stepModel.Uses).Path
-			actionDir = fmt.Sprintf("%s/%s", rc.ActionCacheDir(), safeFilename(stepModel.Uses))
+			actionPath = remote.actionPath()
+			actionDir = remote.actionDir()
 			remoteAction = remote
 		} else {
 			var resolveErr error
