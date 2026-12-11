@@ -2,6 +2,8 @@ package exprparser
 
 import (
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/nektos/act/pkg/model"
@@ -255,6 +257,32 @@ func TestFunctionFormat(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A `run:` script that contains `${{ ... }}` is rewritten into one `format()`
+// call over the whole script, so format() has to stay linear in its input.
+func TestFunctionFormatLargeInput(t *testing.T) {
+	body := strings.Repeat("# a comment line, as long scripts tend to have {{ and }} in them\n", 1024)
+	expected := "echo 3\n" + strings.ReplaceAll(strings.ReplaceAll(body, "{{", "{"), "}}", "}") + "echo 3\n"
+
+	env := &EvaluationEnvironment{
+		Github: &model.GithubContext{},
+		Matrix: map[string]interface{}{"shard": 3},
+	}
+	interpreter := NewInterpeter(env, Config{})
+
+	output, err := interpreter.Evaluate("format('echo {0}\n"+body+"echo {1}\n', matrix.shard, matrix.shard)", DefaultStatusCheckNone)
+	assert.Nil(t, err)
+	assert.Equal(t, expected, output)
+
+	// Appending to a string one character at a time allocates once per
+	// character, which makes format() quadratic in the length of its input.
+	impl := interpreter.(*interperterImpl)
+	formatString := reflect.ValueOf(body + "{0}")
+	allocs := testing.AllocsPerRun(10, func() {
+		_, _ = impl.format(formatString, reflect.ValueOf(3))
+	})
+	assert.Less(t, allocs, float64(16), "format() allocates per input character")
 }
 
 func TestMapContains(t *testing.T) {

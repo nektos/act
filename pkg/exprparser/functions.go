@@ -66,56 +66,51 @@ const (
 
 func (impl *interperterImpl) format(str reflect.Value, replaceValue ...reflect.Value) (string, error) {
 	input := impl.coerceToString(str).String()
-	output := ""
-	replacementIndex := ""
+	var output strings.Builder
+	output.Grow(len(input))
+	replacementStart := 0
 
 	state := passThrough
-	for _, character := range input {
+	for i, character := range input {
 		switch state {
 		case passThrough: // normal buffer output
 			switch character {
 			case '{':
+				replacementStart = i + 1
 				state = bracketOpen
 
 			case '}':
 				state = bracketClose
 
 			default:
-				output += string(character)
+				output.WriteRune(character)
 			}
 
 		case bracketOpen: // found {
 			switch character {
 			case '{':
-				output += "{"
-				replacementIndex = ""
+				output.WriteByte('{')
 				state = passThrough
 
 			case '}':
-				index, err := strconv.ParseInt(replacementIndex, 10, 32)
+				index, err := strconv.ParseInt(input[replacementStart:i], 10, 32)
 				if err != nil {
 					return "", fmt.Errorf("The following format string is invalid: '%s'", input)
 				}
-
-				replacementIndex = ""
 
 				if len(replaceValue) <= int(index) {
 					return "", fmt.Errorf("The following format string references more arguments than were supplied: '%s'", input)
 				}
 
-				output += impl.coerceToString(replaceValue[index]).String()
+				output.WriteString(impl.coerceToString(replaceValue[index]).String())
 
 				state = passThrough
-
-			default:
-				replacementIndex += string(character)
 			}
 
 		case bracketClose: // found }
 			switch character {
 			case '}':
-				output += "}"
-				replacementIndex = ""
+				output.WriteByte('}')
 				state = passThrough
 
 			default:
@@ -134,7 +129,7 @@ func (impl *interperterImpl) format(str reflect.Value, replaceValue ...reflect.V
 		}
 	}
 
-	return output, nil
+	return output.String(), nil
 }
 
 func (impl *interperterImpl) join(array reflect.Value, sep reflect.Value) (string, error) {
