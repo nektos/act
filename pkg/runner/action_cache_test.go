@@ -4,11 +4,22 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"testing"
+	"testing/iotest"
+	"time"
 
+	gogit "github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/plumbing/filemode"
+	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/nektos/act/pkg/model"
 )
 
 //nolint:gosec
@@ -145,4 +156,164 @@ func TestActionCacheFailures(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestGitCommitArchiveSymlinks(t *testing.T) {
+	shardSkip(t)
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	require.NoError(t, err)
+	defer root.Close()
+	require.NoError(t, root.Mkdir("real", 0o755))
+	require.NoError(t, root.WriteFile("real/action.yml", []byte("name: example\n"), 0o600))
+	require.NoError(t, root.WriteFile("real/value.txt", []byte("pinned"), 0o600))
+
+	// Record ordinary files as symlinks in the Git index so this fixture
+	// works even on Windows hosts without filesystem symlink privileges.
+	links := map[string]string{
+		"alias":               "real",
+		"indirect":            "alias",
+		"manual.html":         "unbuilt-manual.html",
+		"real/file-link":      "value.txt",
+		"real/generated-link": "generated.txt",
+	}
+	for name, target := range links {
+		require.NoError(t, root.WriteFile(name, []byte(target), 0o600))
+	}
+	repo, err := gogit.PlainInit(dir, false)
+	require.NoError(t, err)
+	worktree, err := repo.Worktree()
+	require.NoError(t, err)
+	_, err = worktree.Add(".")
+	require.NoError(t, err)
+	index, err := repo.Storer.Index()
+	require.NoError(t, err)
+	for _, entry := range index.Entries {
+		if _, ok := links[entry.Name]; ok {
+			entry.Mode = filemode.Symlink
+		}
+	}
+	require.NoError(t, repo.Storer.SetIndex(index))
+	sha, err := worktree.Commit("Commit archive fixtures", &gogit.CommitOptions{
+		Author: &object.Signature{Name: "Act test", Email: "act@example.test", When: time.Now()},
+	})
+	require.NoError(t, err)
+
+	type archiveEntry struct {
+		content string
+		target  string
+	}
+	cases := []struct {
+		name, prefix string
+		want         map[string]archiveEntry
+	}{
+		{"whole repository", "", map[string]archiveEntry{
+			"alias/action.yml":     {content: "name: example\n"},
+			"alias/file-link":      {content: "pinned"},
+			"alias/generated-link": {target: "generated.txt"},
+			"indirect/value.txt":   {content: "pinned"},
+			"manual.html":          {target: "unbuilt-manual.html"},
+			"real/generated-link":  {target: "generated.txt"},
+		}},
+		{"aliased action metadata", "indirect/action.yml", map[string]archiveEntry{
+			"indirect/action.yml": {content: "name: example\n"},
+		}},
+		{"aliased directory", "alias", map[string]archiveEntry{
+			"action.yml":     {content: "name: example\n"},
+			"file-link":      {content: "pinned"},
+			"generated-link": {target: "generated.txt"},
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			archive, err := gitCommitArchive(t.Context(), repo, sha.String(), tc.prefix)
+			require.NoError(t, err)
+			defer archive.Close()
+			reader := tar.NewReader(archive)
+			found := make(map[string]archiveEntry)
+			for {
+				header, err := reader.Next()
+				if errors.Is(err, io.EOF) {
+					break
+				}
+				require.NoError(t, err)
+				content, err := io.ReadAll(io.LimitReader(reader, 1024))
+				require.NoError(t, err)
+				if header.Linkname != "" {
+					require.Equal(t, byte(tar.TypeSymlink), header.Typeflag)
+				}
+				found[header.Name] = archiveEntry{content: string(content), target: header.Linkname}
+			}
+			for name, entry := range tc.want {
+				assert.Contains(t, found, name)
+				assert.Equal(t, entry, found[name], name)
+			}
+		})
+	}
+	t.Run("dangling link requested directly", func(t *testing.T) {
+		archive, err := gitCommitArchive(t.Context(), repo, sha.String(), "alias/generated-link")
+		require.NoError(t, err)
+		defer archive.Close()
+		_, err = tar.NewReader(archive).Next()
+		require.ErrorIs(t, err, fs.ErrNotExist)
+	})
+}
+
+type metadataArchiveCache struct {
+	ActionCache
+	body    []byte
+	err     error
+	readErr error
+}
+
+func (c metadataArchiveCache) GetTarArchive(context.Context, string, string, string) (io.ReadCloser, error) {
+	if c.err != nil {
+		return nil, c.err
+	}
+	var reader io.Reader = bytes.NewReader(c.body)
+	if c.readErr != nil {
+		reader = io.MultiReader(reader, iotest.ErrReader(c.readErr))
+	}
+	return io.NopCloser(reader), nil
+}
+
+func TestSelfRepositoryArchiveErrors(t *testing.T) {
+	shardSkip(t)
+	objectErr := errors.New("cannot read Git object")
+	objectEOF := fmt.Errorf("object read ended early: %w", io.EOF)
+	source := &repositorySource{repository: "example/shared", cacheKey: "example/shared", sha: "pinned"}
+	cases := []struct {
+		name  string
+		cache metadataArchiveCache
+		want  error
+	}{
+		{"missing metadata", metadataArchiveCache{}, fs.ErrNotExist},
+		{"Git object failure", metadataArchiveCache{err: objectErr}, objectErr},
+		{"Git object stream failure", metadataArchiveCache{readErr: objectEOF}, objectEOF},
+		{"truncated archive", metadataArchiveCache{body: []byte("incomplete header")}, io.ErrUnexpectedEOF},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			step := &stepActionRemote{
+				Step:         &model.Step{Uses: "$/helper"},
+				RunContext:   &RunContext{Config: &Config{ActionCache: tc.cache}},
+				remoteAction: &remoteAction{Path: "helper"},
+				selfSource:   source,
+			}
+			_, _, err := step.cachedActionReader(t.Context())("action.yml")
+			require.ErrorIs(t, err, tc.want)
+			if !errors.Is(err, fs.ErrNotExist) {
+				require.ErrorContains(t, err, "helper/action.yml")
+			}
+		})
+	}
+
+	_, err := repositoryWorkflowPlanner(t.Context(), metadataArchiveCache{}, source, ".github/workflows/called.yml")
+	require.ErrorIs(t, err, io.EOF)
+	require.ErrorContains(t, err, ".github/workflows/called.yml")
+	require.ErrorContains(t, err, "pinned")
+
+	rc := &RunContext{source: &repositorySource{repository: "example/shared", revisionErr: objectErr}}
+	_, err = rc.selfRepository(t.Context())
+	require.ErrorIs(t, err, objectErr)
 }

@@ -14,10 +14,11 @@ import (
 // repositorySource identifies the checkout or cached commit that supplied
 // a workflow or action. The job's workspace still belongs to the caller.
 type repositorySource struct {
-	directory  string
-	repository string
-	cacheKey   string
-	sha        string
+	directory   string
+	repository  string
+	cacheKey    string
+	sha         string
+	revisionErr error
 }
 
 func (s repositorySource) actionDirectoryName(actionPath, invocation string) string {
@@ -40,6 +41,9 @@ func (s repositorySource) archive(ctx context.Context, cache ActionCache, prefix
 
 func (rc *RunContext) selfRepository(ctx context.Context) (*repositorySource, error) {
 	if rc.source != nil {
+		if rc.source.revisionErr != nil {
+			return nil, rc.source.revisionErr
+		}
 		if rc.source.sha == "" {
 			return nil, fmt.Errorf("could not resolve the commit for self-repository reference in %s", rc.source.repository)
 		}

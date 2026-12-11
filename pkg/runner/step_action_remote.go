@@ -33,6 +33,7 @@ type stepActionRemote struct {
 	cacheDir            string
 	resolvedSha         string
 	clonedSha           string
+	clonedRevisionErr   error
 	selfSource          *repositorySource
 	selfInvocation      string
 	selfMaterialized    bool
@@ -117,7 +118,7 @@ func (sar *stepActionRemote) prepareActionExecutor() common.Executor {
 					return err
 				}
 				if sar.action != nil && sar.action.Runs.Using.IsComposite() {
-					_, sar.clonedSha, _ = git.FindGitRevision(ctx, actionDir)
+					_, sar.clonedSha, sar.clonedRevisionErr = git.FindGitRevision(ctx, actionDir)
 				}
 				return nil
 			},
@@ -148,14 +149,20 @@ func (sar *stepActionRemote) cachedActionReader(ctx context.Context) actionYamlR
 		actionFile := path.Join(sar.remoteAction.Path, filename)
 		for i := 0; i < maxSymlinkDepth; i++ {
 			archive, err := sar.actionArchive(ctx, actionFile)
-			if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
 				return nil, nil, os.ErrNotExist
+			}
+			if err != nil {
+				return nil, nil, fmt.Errorf("open action metadata %q for %s: %w", actionFile, sar.Step.Uses, err)
 			}
 			reader := tar.NewReader(archive)
 			header, err := reader.Next()
 			if err != nil {
 				_ = archive.Close()
-				return nil, nil, os.ErrNotExist
+				if err == io.EOF || errors.Is(err, fs.ErrNotExist) {
+					return nil, nil, os.ErrNotExist
+				}
+				return nil, nil, fmt.Errorf("read action metadata %q for %s: %w", actionFile, sar.Step.Uses, err)
 			}
 			if header.FileInfo().Mode()&os.ModeSymlink == 0 {
 				return reader, archive, nil
@@ -336,6 +343,9 @@ func (sar *stepActionRemote) getCompositeRunContext(ctx context.Context) *RunCon
 			if sar.cacheDir == "" {
 				source.directory = sar.actionDir()
 				source.sha = sar.clonedSha
+				if sar.clonedRevisionErr != nil {
+					source.revisionErr = fmt.Errorf("find the cloned revision of action %s: %w", sar.Step.Uses, sar.clonedRevisionErr)
+				}
 			}
 		}
 		sar.compositeRunContext.source = source

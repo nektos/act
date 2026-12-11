@@ -43,7 +43,13 @@ func testSelfRepositoryReferencesAcrossRepositories(t *testing.T) {
 	// Fixture repositories may contain symlinks to outputs that do not exist
 	// until a build. Windows may require extra privileges to make a symlink.
 	if runtime.GOOS != "windows" {
-		require.NoError(t, os.Symlink("generated-manual.html", filepath.Join(calledDir, "manual.html")))
+		root, err := os.OpenRoot(calledDir)
+		require.NoError(t, err)
+		defer root.Close()
+		require.NoError(t, root.Symlink("generated-manual.html", "manual.html"))
+		require.NoError(t, root.Rename(".github/actions/helper", ".github/actions/real-helper"))
+		require.NoError(t, root.Symlink("real-helper", ".github/actions/helper"))
+		require.NoError(t, root.Symlink("generated.txt", ".github/actions/real-helper/generated-link"))
 	}
 	pinned := commitSelfRepositoryFixture(t, calledTree, "Pinned workflow and action")
 	_, err = calledRepo.CreateTag("pinned", plumbing.NewHash(pinned), nil)

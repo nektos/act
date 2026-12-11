@@ -98,12 +98,12 @@ func runRepositoryWorkflow(ctx context.Context, rc *RunContext, source *reposito
 func repositoryWorkflowPlanner(ctx context.Context, cache ActionCache, source *repositorySource, workflow string) (model.WorkflowPlanner, error) {
 	file, err := source.archive(ctx, cache, workflow)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read reusable workflow %q at %s: %w", workflow, source.sha, err)
 	}
 	defer file.Close()
 	archive := tar.NewReader(file)
 	if _, err := archive.Next(); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read reusable workflow %q at %s: %w", workflow, source.sha, err)
 	}
 	return model.NewSingleWorkflowPlanner(path.Base(workflow), archive)
 }

@@ -16,6 +16,7 @@ import (
 	git "github.com/go-git/go-git/v5"
 	config "github.com/go-git/go-git/v5/config"
 	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/plumbing/filemode"
 	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/go-git/go-git/v5/plumbing/transport"
 	"github.com/go-git/go-git/v5/plumbing/transport/http"
@@ -150,87 +151,189 @@ func gitCommitArchive(ctx context.Context, repo *git.Repository, sha, includePre
 	if err != nil {
 		return nil, fmt.Errorf("failed to open git tree at %s for path %q: %w", sha, includePrefix, err)
 	}
-	files, err := commit.Files()
-	if err != nil {
-		return nil, fmt.Errorf("failed to list files at %s for path %q: %w", sha, includePrefix, err)
+	prefix := path.Clean(includePrefix)
+	if !isLocalActionPath(prefix) || strings.Contains(prefix, `\`) {
+		return nil, fmt.Errorf("archive path %q is outside the repository", includePrefix)
 	}
-	rpipe, wpipe := io.Pipe()
-	// Interrupt io.Copy using ctx
-	ch := make(chan int, 1)
+	archive := gitArchive{repo: repo, tree: t}
+	finished := make(chan struct{})
+	reader, writer := io.Pipe()
 	go func() {
 		select {
 		case <-ctx.Done():
-			wpipe.CloseWithError(ctx.Err())
-		case <-ch:
+			_ = writer.CloseWithError(ctx.Err())
+		case <-finished:
 		}
 	}()
 	go func() {
-		defer wpipe.Close()
-		defer close(ch)
-		tw := tar.NewWriter(wpipe)
-		cleanIncludePrefix := path.Clean(includePrefix)
-		wpipe.CloseWithError(files.ForEach(func(f *object.File) error {
-			return actionCacheCopyFileOrDir(ctx, cleanIncludePrefix, t, tw, f.Name, f)
-		}))
+		defer close(finished)
+		tw := tar.NewWriter(writer)
+		err := archive.write(ctx, tw, prefix)
+		if err == nil {
+			err = tw.Close()
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			err = fmt.Errorf("archive path %q at %s: %w", prefix, sha, err)
+		}
+		_ = writer.CloseWithError(err)
 	}()
-	return rpipe, err
+	return reader, nil
 }
 
-func actionCacheCopyFileOrDir(ctx context.Context, cleanIncludePrefix string, t *object.Tree, tw *tar.Writer, origin string, f *object.File) error {
+type gitArchive struct {
+	repo *git.Repository
+	tree *object.Tree
+}
+
+func (a gitArchive) write(ctx context.Context, tw *tar.Writer, prefix string) error {
+	source, entry, err := a.resolve(ctx, prefix)
+	if err != nil {
+		return err
+	}
+	if entry.Mode == filemode.Dir {
+		return a.writeTree(ctx, tw, entry.Hash, source, ".", 0)
+	}
+	file, err := a.tree.TreeEntryFile(entry)
+	if err != nil {
+		return err
+	}
+	return a.writeFile(ctx, tw, source, prefix, file, 0)
+}
+
+// resolve follows symlinks in every component before selecting a file or tree.
+func (a gitArchive) resolve(ctx context.Context, name string) (string, *object.TreeEntry, error) {
+	for depth := 0; depth <= maxSymlinkDepth; depth++ {
+		if err := ctx.Err(); err != nil {
+			return "", nil, err
+		}
+		if name == "." {
+			return name, &object.TreeEntry{Mode: filemode.Dir, Hash: a.tree.Hash}, nil
+		}
+		entry, link, err := a.findEntry(name)
+		if err != nil {
+			return "", nil, err
+		}
+		if link == "" {
+			return name, entry, nil
+		}
+		target, err := a.linkTarget(link, entry)
+		if err != nil {
+			return "", nil, err
+		}
+		name = path.Join(target, strings.TrimPrefix(name, link))
+	}
+	return "", nil, fmt.Errorf("max depth %d of symlinks exceeded while resolving %q", maxSymlinkDepth, name)
+}
+
+func (a gitArchive) findEntry(name string) (*object.TreeEntry, string, error) {
+	var prefix string
+	for part := range strings.SplitSeq(name, "/") {
+		prefix = path.Join(prefix, part)
+		entry, err := a.tree.FindEntry(prefix)
+		if errors.Is(err, object.ErrEntryNotFound) || errors.Is(err, object.ErrDirectoryNotFound) {
+			return nil, "", fs.ErrNotExist
+		}
+		if err != nil {
+			return nil, "", err
+		}
+		if entry.Mode == filemode.Symlink {
+			return entry, prefix, nil
+		}
+		if prefix == name {
+			return entry, "", nil
+		}
+		if entry.Mode != filemode.Dir {
+			return nil, "", fs.ErrNotExist
+		}
+	}
+	return nil, "", fs.ErrNotExist
+}
+
+func (a gitArchive) linkTarget(name string, entry *object.TreeEntry) (string, error) {
+	file, err := a.tree.TreeEntryFile(entry)
+	if err != nil {
+		return "", err
+	}
+	target, err := file.Contents()
+	if err != nil {
+		return "", err
+	}
+	return gitArchiveLinkTarget(name, target)
+}
+
+func gitArchiveLinkTarget(name, target string) (string, error) {
+	if target == "" || path.IsAbs(target) || strings.Contains(target, `\`) {
+		return "", fmt.Errorf("invalid symlink target %q for %q", target, name)
+	}
+	return symlinkJoin(name, target, ".")
+}
+
+func (a gitArchive) writeTree(ctx context.Context, tw *tar.Writer, hash plumbing.Hash, source, dest string, links int) error {
+	tree, err := a.repo.TreeObject(hash)
+	if err != nil {
+		return err
+	}
+	return tree.Files().ForEach(func(file *object.File) error {
+		return a.writeFile(ctx, tw, path.Join(source, file.Name), path.Join(dest, file.Name), file, links)
+	})
+}
+
+func (a gitArchive) writeFile(ctx context.Context, tw *tar.Writer, source, dest string, file *object.File, links int) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	name := origin
-	if strings.HasPrefix(name, cleanIncludePrefix+"/") {
-		name = name[len(cleanIncludePrefix)+1:]
-	} else if cleanIncludePrefix != "." && name != cleanIncludePrefix {
-		return nil
+	if file.Mode != filemode.Symlink {
+		return writeGitArchiveFile(tw, dest, file, "")
 	}
-	fmode, err := f.Mode.ToOSFileMode()
+	if links >= maxSymlinkDepth {
+		return fmt.Errorf("max depth %d of symlinks exceeded while archiving %q", maxSymlinkDepth, dest)
+	}
+	link, err := file.Contents()
 	if err != nil {
 		return err
 	}
-	if fmode&fs.ModeSymlink == fs.ModeSymlink {
-		content, err := f.Contents()
-		if err != nil {
+	target, err := gitArchiveLinkTarget(source, link)
+	if err != nil {
+		return err
+	}
+	resolved, entry, err := a.resolve(ctx, target)
+	if errors.Is(err, fs.ErrNotExist) {
+		// Preserve dangling links in a directory archive. A direct lookup
+		// of a dangling link still reports the target as missing.
+		if _, err := gitArchiveLinkTarget(dest, link); err != nil {
 			return err
 		}
-
-		destPath := path.Join(path.Dir(f.Name), content)
-
-		subtree, err := t.Tree(destPath)
-		if err == nil {
-			return subtree.Files().ForEach(func(ft *object.File) error {
-				return actionCacheCopyFileOrDir(ctx, cleanIncludePrefix, t, tw, origin+strings.TrimPrefix(ft.Name, f.Name), f)
-			})
-		}
-
-		f, err := t.File(destPath)
-		if origin != cleanIncludePrefix && errors.Is(err, object.ErrFileNotFound) {
-			// An unrelated dangling link must not prevent staging the checkout.
-			return nil
-		}
-		if err != nil {
-			return fmt.Errorf("%s (%s): %w", destPath, origin, err)
-		}
-		return actionCacheCopyFileOrDir(ctx, cleanIncludePrefix, t, tw, origin, f)
+		return writeGitArchiveFile(tw, dest, file, link)
 	}
-	header, err := tar.FileInfoHeader(&GitFileInfo{
-		name: name,
-		mode: fmode,
-		size: f.Size,
-	}, "")
 	if err != nil {
 		return err
 	}
-	err = tw.WriteHeader(header)
+	if entry.Mode == filemode.Dir {
+		return a.writeTree(ctx, tw, entry.Hash, resolved, dest, links+1)
+	}
+	targetFile, err := a.tree.TreeEntryFile(entry)
 	if err != nil {
 		return err
 	}
-	reader, err := f.Reader()
+	return writeGitArchiveFile(tw, dest, targetFile, "")
+}
+
+func writeGitArchiveFile(tw *tar.Writer, name string, file *object.File, link string) error {
+	mode, err := file.Mode.ToOSFileMode()
 	if err != nil {
 		return err
 	}
+	header, err := tar.FileInfoHeader(&GitFileInfo{name: name, mode: mode, size: file.Size}, link)
+	if err != nil {
+		return err
+	}
+	if err := tw.WriteHeader(header); err != nil || link != "" {
+		return err
+	}
+	reader, err := file.Reader()
+	if err != nil {
+		return err
+	}
+	defer reader.Close()
 	_, err = io.Copy(tw, reader)
 	return err
 }
