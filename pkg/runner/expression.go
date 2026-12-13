@@ -506,7 +506,7 @@ func getEvaluatorInputs(ctx context.Context, rc *RunContext, step step, ghc *mod
 					value = v.Default
 				}
 				if v.Type == "boolean" {
-					inputs[k] = value == "true"
+					inputs[k] = value == true || value == "true"
 				} else {
 					inputs[k] = value
 				}
@@ -525,7 +525,7 @@ func getEvaluatorInputs(ctx context.Context, rc *RunContext, step step, ghc *mod
 					}
 				}
 				if v.Type == "boolean" {
-					inputs[k] = value == "true"
+					inputs[k] = value == true || value == "true"
 				} else {
 					inputs[k] = value
 				}
