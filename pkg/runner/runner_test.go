@@ -823,3 +823,25 @@ func TestRunMatrixWithUserDefinedInclusions(t *testing.T) {
 
 	tjfi.runTest(context.Background(), t, &Config{Matrix: matrix})
 }
+
+func TestGetMatrixParallelism(t *testing.T) {
+	tests := []struct {
+		name           string
+		concurrentJobs int
+		maxParallel    int
+		legs           int
+		want           int
+	}{
+		{"flag unset keeps max-parallel", 0, 4, 10, 4},
+		{"flag lowers max-parallel", 1, 4, 10, 1},
+		{"flag never raises max-parallel", 8, 2, 10, 2},
+		{"legs below limit", 3, 4, 2, 2},
+		{"flag equal to max-parallel", 4, 4, 10, 4},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := &Config{ConcurrentJobs: tt.concurrentJobs}
+			assert.Equal(t, tt.want, c.GetMatrixParallelism(tt.maxParallel, tt.legs))
+		})
+	}
+}
