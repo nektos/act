@@ -80,6 +80,16 @@ func (config *Config) GetConcurrentJobs() int {
 	return 1
 }
 
+func (config *Config) GetMatrixParallelism(maxParallel, legs int) int {
+	if config.ConcurrentJobs >= 1 && config.ConcurrentJobs < maxParallel {
+		maxParallel = config.ConcurrentJobs
+	}
+	if legs < maxParallel {
+		maxParallel = legs
+	}
+	return maxParallel
+}
+
 type caller struct {
 	runContext *RunContext
 }
@@ -186,9 +196,7 @@ func (runner *runnerImpl) NewPlanExecutor(plan *model.Plan) common.Executor {
 					maxParallel = job.Strategy.MaxParallel
 				}
 
-				if len(matrixes) < maxParallel {
-					maxParallel = len(matrixes)
-				}
+				maxParallel = runner.config.GetMatrixParallelism(maxParallel, len(matrixes))
 
 				for i, matrix := range matrixes {
 					rc := runner.newRunContext(ctx, run, matrix)
