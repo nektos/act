@@ -152,6 +152,45 @@ func TestEvaluateRunContext(t *testing.T) {
 	}
 }
 
+func TestBooleanWorkflowInputs(t *testing.T) {
+	for _, event := range []string{"workflow_call", "workflow_dispatch"} {
+		t.Run(event, func(t *testing.T) {
+			rc := createRunContext(t)
+			workflow := fmt.Sprintf(`on:
+  %s:
+    inputs:
+      verify:
+        type: boolean
+        default: true
+`, event)
+			if err := yaml.Unmarshal([]byte(workflow), rc.Run.Workflow); err != nil {
+				t.Fatal(err)
+			}
+
+			for _, tt := range []struct {
+				name  string
+				value interface{}
+				want  bool
+			}{
+				{"default", nil, true},
+				{"boolean true", true, true},
+				{"boolean false", false, false},
+				{"string true", "true", true},
+				{"string false", "false", false},
+			} {
+				t.Run(tt.name, func(t *testing.T) {
+					ghc := &model.GithubContext{EventName: event}
+					if tt.value != nil {
+						ghc.Event = map[string]interface{}{"inputs": map[string]interface{}{"verify": tt.value}}
+					}
+					inputs := getEvaluatorInputs(t.Context(), rc, nil, ghc)
+					assert.Equal(t, tt.want, inputs["verify"])
+				})
+			}
+		})
+	}
+}
+
 func TestEvaluateStep(t *testing.T) {
 	rc := createRunContext(t)
 	step := &stepRun{
