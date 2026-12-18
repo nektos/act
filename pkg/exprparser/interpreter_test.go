@@ -54,6 +54,8 @@ func TestOperators(t *testing.T) {
 		// Disabled weird things are happening
 		// {"fromJSON('[0,1]')['1.1']", nil, "array-index", ""},
 		{"(github.event.commits.*.author.username)[0]", "someone", "array-index-0", ""},
+		{`fromJSON('{"x":{"a":1}}').*.a`, []interface{}{1.0}, "object-filter-from-json", ""},
+		{`contains(fromJSON('{"x":{"a":1},"y":{"a":2}}').*.a, 2)`, true, "object-filter-from-json-contains", ""},
 		{"fromJSON('[0,1]')[2]", nil, "array-index-out-of-bounds-0", ""},
 		{"fromJSON('[0,1]')[34553]", nil, "array-index-out-of-bounds-1", ""},
 		{"fromJSON('[0,1]')[-1]", nil, "array-index-out-of-bounds-2", ""},
