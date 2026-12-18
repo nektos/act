@@ -247,7 +247,7 @@ func (impl *interperterImpl) evaluateArrayDeref(arrayDerefNode *actionlint.Array
 
 func (impl *interperterImpl) getPropertyValue(left reflect.Value, property string) (value interface{}, err error) {
 	switch left.Kind() {
-	case reflect.Ptr:
+	case reflect.Ptr, reflect.Interface:
 		return impl.getPropertyValue(left.Elem(), property)
 
 	case reflect.Struct:
