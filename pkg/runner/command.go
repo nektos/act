@@ -194,6 +194,16 @@ func escapeCommandData(arg string) string {
 	return arg
 }
 
+// escapeCommandProperty is the inverse of unescapeCommandProperty: on top of
+// the data encoding it encodes `:` as `%3A` and `,` as `%2C`, the way workflow
+// command property values (`::cmd key=value::`) are encoded.
+func escapeCommandProperty(arg string) string {
+	arg = escapeCommandData(arg)
+	arg = strings.ReplaceAll(arg, ":", "%3A")
+	arg = strings.ReplaceAll(arg, ",", "%2C")
+	return arg
+}
+
 func unescapeCommandData(arg string) string {
 	escapeMap := map[string]string{
 		"%25": "%",

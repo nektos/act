@@ -161,15 +161,16 @@ func valueMasker(insecureSecrets bool, secrets map[string]string) entryProcessor
 }
 
 // maskValues redacts secrets and ::add-mask:: values in one pass.
-// Each value is also masked in its workflow-command encoded form (`%` as `%25`,
-// line breaks as `%0D`/`%0A`), because raw `::debug::` and similar lines are
-// logged as written and would otherwise show an encoded secret.
+// Each value is also masked in its workflow-command encoded forms: the data
+// form (`%` as `%25`, line breaks as `%0D`/`%0A`) and the property form, which
+// additionally encodes `:` as `%3A` and `,` as `%2C`. Raw `::debug::` and
+// similar lines are logged as written and would otherwise show an encoded secret.
 // Longer values are applied first so a short value nested inside a longer one
 // cannot be replaced early and leave the rest of the longer value visible.
 // Equal lengths break ties lexically so the result does not depend on map iteration.
 func maskValues(message string, secrets, masks []string) string {
-	values := make([]string, 0, 2*(len(secrets)+len(masks)))
-	seen := make(map[string]struct{}, 2*(len(secrets)+len(masks)))
+	values := make([]string, 0, 3*(len(secrets)+len(masks)))
+	seen := make(map[string]struct{}, 3*(len(secrets)+len(masks)))
 	add := func(v string) {
 		if v == "" {
 			return
@@ -184,6 +185,7 @@ func maskValues(message string, secrets, masks []string) string {
 		for _, v := range group {
 			add(v)
 			add(escapeCommandData(v))
+			add(escapeCommandProperty(v))
 		}
 	}
 	sort.Slice(values, func(i, j int) bool {

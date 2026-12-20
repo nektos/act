@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/sirupsen/logrus/hooks/test"
@@ -305,6 +306,81 @@ func TestDebugCommandMasksEscapedSecrets(t *testing.T) {
 	a.NotContains(out, "s3cr%25et")
 	a.NotContains(out, "s3cr%et")
 	a.NotContains(out, "multi%0Aline")
+}
+
+func TestEscapeCommandProperty(t *testing.T) {
+	tables := []struct {
+		in   string
+		want string
+	}{
+		{"plain", "plain"},
+		{"a:b,c", "a%3Ab%2Cc"},
+		{"50%:x", "50%25%3Ax"},
+		{"%3A", "%253A"},
+		{"multi\r\nline:,", "multi%0D%0Aline%3A%2C"},
+	}
+
+	for _, table := range tables {
+		t.Run(table.in, func(t *testing.T) {
+			got := escapeCommandProperty(table.in)
+			assert.Equal(t, table.want, got)
+			// unescapeCommandProperty applies its replacements in map order, so
+			// only inputs without a literal '%' round-trip deterministically.
+			if !strings.Contains(table.in, "%") {
+				assert.Equal(t, table.in, unescapeCommandProperty(got))
+			}
+		})
+	}
+}
+
+func TestMaskValuesPropertyEncodedSecrets(t *testing.T) {
+	tables := []struct {
+		name    string
+		message string
+		secrets []string
+		masks   []string
+		want    string
+	}{
+		{"colon", "file=user%3Apass", []string{"user:pass"}, nil, "file=***"},
+		{"comma", "title=a%2Cb", []string{"a,b"}, nil, "title=***"},
+		{"colon comma percent newline", "x=p%25%3Aq%2Cr%0As", []string{"p%:q,r\ns"}, nil, "x=***"},
+		{"add-mask value", "x=m%3An", nil, []string{"m:n"}, "x=***"},
+		{"all encodings in one line", "raw u:p data u:p prop u%3Ap", []string{"u:p"}, nil, "raw *** data *** prop ***"},
+		{"no colon or comma", "x=plain", []string{"plain"}, nil, "x=***"},
+		{"unrelated encoded text kept", "x=a%3Ab", []string{"zz:zz"}, nil, "x=a%3Ab"},
+	}
+
+	for _, table := range tables {
+		t.Run(table.name, func(t *testing.T) {
+			assert.Equal(t, table.want, maskValues(table.message, table.secrets, table.masks))
+		})
+	}
+}
+
+func TestDebugCommandMasksPropertyEncodedSecrets(t *testing.T) {
+	config := &Config{
+		Secrets: map[string]string{"ACTIONS_STEP_DEBUG": "true", "TOKEN": "user:pa,ss%1"},
+	}
+	rc := &RunContext{Config: config}
+	a := assert.New(t)
+
+	out := captureOutput(t, func() {
+		ctx := WithJobLogger(context.Background(), "0", "testjob", config, &rc.Masks, map[string]interface{}{})
+		handler := rc.commandHandler(ctx)
+		// Property values encode ':' as %3A and ',' as %2C on top of the data encoding.
+		handler("::debug file=user%3Apa%2Css%251,line=1::token in property\n")
+		handler("::add-mask::mask:with,punct\n")
+		handler("::debug title=mask%3Awith%2Cpunct::masked title\n")
+	})
+
+	a.Contains(out, "::debug file=***,line=1::token in property")
+	a.Contains(out, "::debug title=***::masked title")
+	for _, leaked := range []string{
+		"user%3Apa%2Css%251", "user:pa,ss%1", "user%3A", "pa%2Css",
+		"mask%3Awith%2Cpunct", "mask:with,punct", "%3Awith", "%2Cpunct",
+	} {
+		a.NotContains(out, leaked)
+	}
 }
 
 func TestDebugCommandShownInCompositeWithSecretStepDebug(t *testing.T) {
