@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"sort"
 	"strings"
 	"sync"
 
@@ -259,38 +258,149 @@ func maskAnySlice(in []any, secrets, masks []string) []any {
 }
 
 // maskValues redacts secrets and ::add-mask:: values in one pass.
-// Longer values are applied first so a short value nested inside a longer one
-// cannot be replaced early and leave the rest of the longer value visible.
-// Equal lengths break ties lexically so the result does not depend on map iteration.
+// Each value is also masked in its workflow-command encoded forms: the data
+// form (`%` as `%25`, line breaks as `%0D`/`%0A`) and the property form, which
+// additionally encodes `:` as `%3A` and `,` as `%2C`. Raw `::debug::` and
+// similar lines are logged as written and would otherwise show an encoded secret.
+//
+// Every occurrence of every value is found, including occurrences that overlap
+// each other or start inside another match, and overlapping matches are merged
+// into one `***`. Merely adjacent matches (one ends where the next begins) stay
+// separate, so they come out as `******`. The result does not depend on the
+// order of the values.
 func maskValues(message string, secrets, masks []string) string {
-	values := make([]string, 0, len(secrets)+len(masks))
-	seen := make(map[string]struct{}, len(secrets)+len(masks))
-	for _, group := range [][]string{secrets, masks} {
-		for _, v := range group {
-			if v == "" {
-				continue
-			}
-			if _, ok := seen[v]; ok {
-				continue
-			}
-			seen[v] = struct{}{}
-			values = append(values, v)
-		}
-	}
-	sort.Slice(values, func(i, j int) bool {
-		if len(values[i]) != len(values[j]) {
-			return len(values[i]) > len(values[j])
-		}
-		return values[i] < values[j]
-	})
-	if len(values) == 0 {
+	if message == "" {
 		return message
 	}
-	oldnew := make([]string, 0, len(values)*2)
-	for _, v := range values {
-		oldnew = append(oldnew, v, "***")
+	size := 0
+	for _, group := range [][]string{secrets, masks} {
+		for _, v := range group {
+			size += 3 * len(v) // the value and its two encoded forms share most nodes
+		}
 	}
-	return strings.NewReplacer(oldnew...).Replace(message)
+	m := newMaskMatcher(size)
+	for _, group := range [][]string{secrets, masks} {
+		for _, v := range group {
+			m.add(v)
+			m.add(escapeCommandData(v))
+			m.add(escapeCommandProperty(v))
+		}
+	}
+	if m.empty() {
+		return message
+	}
+
+	var b strings.Builder
+	written := 0
+	// start/end is the current merged match interval; start < 0 means none yet.
+	start, end := -1, -1
+	flush := func() {
+		b.WriteString(message[written:start])
+		b.WriteString("***")
+		written = end
+	}
+	// Positions are visited in order and only the longest value starting at a
+	// position matters (shorter ones are nested in it), so the merged intervals
+	// come out in a single pass without collecting and sorting matches.
+	for i := 0; i < len(message); i++ {
+		e := m.longestAt(message, i)
+		if e < 0 {
+			continue
+		}
+		if start >= 0 && i < end {
+			// Overlaps the current interval (adjacent would be i == end).
+			end = max(end, e)
+			continue
+		}
+		if start >= 0 {
+			flush()
+		} else {
+			b.Grow(len(message))
+		}
+		start, end = i, e
+	}
+	if start < 0 {
+		return message
+	}
+	flush()
+	b.WriteString(message[written:])
+	return b.String()
+}
+
+// maskMatcher is a byte trie of the values to mask. It finds the longest value
+// starting at a given position of a message in time proportional to that
+// value's length, independent of how many values there are. Children are kept
+// as first-child/next-sibling links so the whole trie is one slice.
+type maskMatcher struct {
+	root  [256]int   // node index of the child of the root for each byte; 0 = none
+	nodes []maskNode // nodes[0] is unused so that 0 can mean "no node"
+}
+
+type maskNode struct {
+	b        byte
+	terminal bool // a value ends at this node
+	child    int  // first child, 0 = none
+	sibling  int  // next child of the same parent, 0 = none
+}
+
+// newMaskMatcher returns an empty matcher with room for about size bytes of values.
+func newMaskMatcher(size int) *maskMatcher {
+	return &maskMatcher{nodes: make([]maskNode, 1, size+1)}
+}
+
+func (m *maskMatcher) empty() bool {
+	return len(m.nodes) == 1
+}
+
+func (m *maskMatcher) add(v string) {
+	if v == "" {
+		return
+	}
+	idx := m.root[v[0]]
+	if idx == 0 {
+		idx = m.newNode(v[0], 0)
+		m.root[v[0]] = idx
+	}
+	for k := 1; k < len(v); k++ {
+		next := m.child(idx, v[k])
+		if next == 0 {
+			next = m.newNode(v[k], m.nodes[idx].child)
+			m.nodes[idx].child = next
+		}
+		idx = next
+	}
+	m.nodes[idx].terminal = true
+}
+
+func (m *maskMatcher) newNode(b byte, sibling int) int {
+	m.nodes = append(m.nodes, maskNode{b: b, sibling: sibling})
+	return len(m.nodes) - 1
+}
+
+func (m *maskMatcher) child(idx int, b byte) int {
+	for c := m.nodes[idx].child; c != 0; c = m.nodes[c].sibling {
+		if m.nodes[c].b == b {
+			return c
+		}
+	}
+	return 0
+}
+
+// longestAt returns the end offset of the longest value that starts at
+// message[i], or -1 when no value starts there.
+func (m *maskMatcher) longestAt(message string, i int) int {
+	end := -1
+	idx := m.root[message[i]]
+	for j := i + 1; idx != 0; j++ {
+		if m.nodes[idx].terminal {
+			end = j
+		}
+		if j == len(message) {
+			break
+		}
+		idx = m.child(idx, message[j])
+	}
+	return end
 }
 
 type maskedFormatter struct {
