@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	log "github.com/sirupsen/logrus"
 	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 
@@ -172,6 +173,16 @@ func captureOutput(t *testing.T, f func()) string {
 	return out
 }
 
+// setLogLevel sets the global logrus level for the duration of the test and
+// restores the previous level afterwards, so tests do not depend on (or leak)
+// the level left behind by other tests.
+func setLogLevel(t *testing.T, level log.Level) {
+	t.Helper()
+	old := log.GetLevel()
+	log.SetLevel(level)
+	t.Cleanup(func() { log.SetLevel(old) })
+}
+
 func TestAddmaskUsemask(t *testing.T) {
 	rc := new(RunContext)
 	rc.StepResults = make(map[string]*model.StepResult)
@@ -214,6 +225,8 @@ func TestSaveState(t *testing.T) {
 }
 
 func TestDebugCommandHiddenByDefault(t *testing.T) {
+	// Without --verbose the level is info, so a plain ::debug:: line is dropped.
+	setLogLevel(t, log.InfoLevel)
 	rc := new(RunContext)
 	a := assert.New(t)
 
@@ -255,6 +268,7 @@ func TestDebugCommandShownWithActionsStepDebug(t *testing.T) {
 }
 
 func TestDebugCommandNotShownWhenStepDebugFalse(t *testing.T) {
+	setLogLevel(t, log.InfoLevel)
 	rc := &RunContext{Config: &Config{Secrets: map[string]string{"ACTIONS_STEP_DEBUG": "false"}}}
 	a := assert.New(t)
 
@@ -396,4 +410,136 @@ func TestDebugCommandShownInCompositeWithSecretStepDebug(t *testing.T) {
 	})
 
 	a.Equal("[testjob]   \U0001F4AC  ::debug::from composite\n", out)
+}
+
+func TestStepDebugEnabledPrecedence(t *testing.T) {
+	const name = "ACTIONS_STEP_DEBUG"
+	tables := []struct {
+		name   string
+		env    map[string]string
+		config *Config
+		want   bool
+	}{
+		{"unset", nil, &Config{}, false},
+		{"nil config", nil, nil, false},
+		{"secret false beats var true", nil, &Config{Secrets: map[string]string{name: "false"}, Vars: map[string]string{name: "true"}}, false},
+		{"secret false beats job env true", map[string]string{name: "true"}, &Config{Secrets: map[string]string{name: "false"}}, false},
+		{"secret false beats config env true", nil, &Config{Secrets: map[string]string{name: "false"}, Env: map[string]string{name: "true"}}, false},
+		{"secret true beats var false", nil, &Config{Secrets: map[string]string{name: "true"}, Vars: map[string]string{name: "false"}}, true},
+		{"blank secret falls back to var", nil, &Config{Secrets: map[string]string{name: "  "}, Vars: map[string]string{name: "true"}}, true},
+		{"var false beats job env true", map[string]string{name: "true"}, &Config{Vars: map[string]string{name: "false"}}, false},
+		{"blank var falls back to env", map[string]string{name: "true"}, &Config{Vars: map[string]string{name: ""}}, true},
+		{"job env false beats config env true", map[string]string{name: "false"}, &Config{Env: map[string]string{name: "true"}}, false},
+		{"non-true secret is off", nil, &Config{Secrets: map[string]string{name: "yes"}, Vars: map[string]string{name: "true"}}, false},
+	}
+
+	for _, table := range tables {
+		t.Run(table.name, func(t *testing.T) {
+			rc := &RunContext{Config: table.config, Env: table.env}
+			assert.Equal(t, table.want, rc.stepDebugEnabled())
+		})
+	}
+}
+
+func TestStepDebugEnabledCompositePrecedence(t *testing.T) {
+	const name = "ACTIONS_STEP_DEBUG"
+	// composite run contexts get a copy of the parent's config without secrets
+	// and their env is built from the step's env.
+	composite := func(parent *RunContext, env map[string]string) *RunContext {
+		configCopy := *parent.Config
+		configCopy.Secrets = nil
+		return &RunContext{Config: &configCopy, Env: env, Parent: parent}
+	}
+
+	tables := []struct {
+		name   string
+		parent *RunContext
+		env    map[string]string
+		want   bool
+	}{
+		{"parent secret false beats composite env true",
+			&RunContext{Config: &Config{Secrets: map[string]string{name: "false"}}}, map[string]string{name: "true"}, false},
+		{"parent secret false beats var true",
+			&RunContext{Config: &Config{Secrets: map[string]string{name: "false"}, Vars: map[string]string{name: "true"}}}, nil, false},
+		{"parent secret true beats composite env false",
+			&RunContext{Config: &Config{Secrets: map[string]string{name: "true"}}}, map[string]string{name: "false"}, true},
+		{"var true without secret",
+			&RunContext{Config: &Config{Vars: map[string]string{name: "true"}}}, nil, true},
+		{"composite env false beats parent env true",
+			&RunContext{Config: &Config{}, Env: map[string]string{name: "true"}}, map[string]string{name: "false"}, false},
+		{"parent env used when composite env is unset",
+			&RunContext{Config: &Config{}, Env: map[string]string{name: "true"}}, map[string]string{}, true},
+	}
+
+	for _, table := range tables {
+		t.Run(table.name, func(t *testing.T) {
+			assert.Equal(t, table.want, composite(table.parent, table.env).stepDebugEnabled())
+		})
+	}
+}
+
+func TestDebugCommandHiddenWhenSecretFalseAndVarTrue(t *testing.T) {
+	setLogLevel(t, log.InfoLevel)
+	rc := &RunContext{
+		Config: &Config{
+			Secrets: map[string]string{"ACTIONS_STEP_DEBUG": "false"},
+			Vars:    map[string]string{"ACTIONS_STEP_DEBUG": "true"},
+		},
+		Env: map[string]string{"ACTIONS_STEP_DEBUG": "true"},
+	}
+
+	out := captureOutput(t, func() {
+		ctx := WithJobLogger(context.Background(), "0", "testjob", rc.Config, &rc.Masks, map[string]interface{}{})
+		handler := rc.commandHandler(ctx)
+		handler("::debug::noisy details\n")
+	})
+
+	assert.Equal(t, "", out)
+}
+
+func TestMaskValuesOverlappingMatches(t *testing.T) {
+	tables := []struct {
+		name    string
+		message string
+		secrets []string
+		masks   []string
+		want    string
+	}{
+		{"overlap at different offsets, property encoded", "xyz%3Aw", []string{"xyz", "z:w"}, nil, "***"},
+		{"overlap at different offsets, reversed order", "xyz%3Aw", []string{"z:w", "xyz"}, nil, "***"},
+		{"overlap across secret and add-mask", "xyz%3Aw", []string{"xyz"}, []string{"z:w"}, "***"},
+		{"overlap of raw values", "pre abcd post", []string{"abc", "bcd"}, nil, "pre *** post"},
+		{"chain of overlaps", "abcdef", []string{"abc", "cde", "ef"}, nil, "***"},
+		{"overlapping occurrences of one value", "aaa", []string{"aa"}, nil, "***"},
+		{"nested value", "xabcx", []string{"abc", "b"}, nil, "x***x"},
+		{"adjacent values stay separate", "abcdef", []string{"abc", "def"}, nil, "******"},
+		{"adjacent occurrences of one value stay separate", "abab", []string{"ab"}, nil, "******"},
+		{"separate matches", "a1 b a1", []string{"a1"}, nil, "*** b ***"},
+		{"value longer than message", "ab", []string{"abc"}, nil, "ab"},
+		{"no values", "plain", nil, nil, "plain"},
+		{"empty message", "", []string{"x"}, nil, ""},
+	}
+
+	for _, table := range tables {
+		t.Run(table.name, func(t *testing.T) {
+			assert.Equal(t, table.want, maskValues(table.message, table.secrets, table.masks))
+		})
+	}
+}
+
+func TestDebugCommandMasksOverlappingSecrets(t *testing.T) {
+	config := &Config{
+		Secrets: map[string]string{"ACTIONS_STEP_DEBUG": "true", "A": "xyz", "B": "z:w"},
+	}
+	rc := &RunContext{Config: config}
+	a := assert.New(t)
+
+	out := captureOutput(t, func() {
+		ctx := WithJobLogger(context.Background(), "0", "testjob", config, &rc.Masks, map[string]interface{}{})
+		handler := rc.commandHandler(ctx)
+		handler("::debug file=xyz%3Aw::overlap\n")
+	})
+
+	a.Contains(out, "::debug file=***::overlap")
+	a.NotContains(out, "%3Aw")
 }

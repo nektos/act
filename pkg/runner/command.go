@@ -106,20 +106,31 @@ func (rc *RunContext) commandHandler(ctx context.Context) common.LineHandler {
 // GitHub Actions does it: ACTIONS_STEP_DEBUG set to "true" as a secret or a
 // variable. For convenience act also honours it as an env value (--env or the
 // workflow env). When it is off, ::debug:: messages are only shown with --verbose.
+//
+// The first non-blank value decides, checking sources in order of precedence:
+// secrets, then variables, then env. So a secret set to "false" hides debug
+// output even when a variable or env value is "true". Each source is looked up
+// in this run context first and then in its parents, because composite actions
+// run with a copy of the config that has no secrets.
 func (rc *RunContext) stepDebugEnabled() bool {
 	const name = "ACTIONS_STEP_DEBUG"
-	isTrue := func(v string) bool { return strings.EqualFold(strings.TrimSpace(v), "true") }
-	if isTrue(rc.Env[name]) {
-		return true
+	sources := []func(c *RunContext, config *Config) []map[string]string{
+		func(_ *RunContext, config *Config) []map[string]string { return []map[string]string{config.Secrets} },
+		func(_ *RunContext, config *Config) []map[string]string { return []map[string]string{config.Vars} },
+		func(c *RunContext, config *Config) []map[string]string { return []map[string]string{c.Env, config.Env} },
 	}
-	if rc.Config != nil {
-		if isTrue(rc.Config.Secrets[name]) || isTrue(rc.Config.Vars[name]) || isTrue(rc.Config.Env[name]) {
-			return true
+	for _, source := range sources {
+		for c := rc; c != nil; c = c.Parent {
+			config := c.Config
+			if config == nil {
+				config = &Config{}
+			}
+			for _, values := range source(c, config) {
+				if v := strings.TrimSpace(values[name]); v != "" {
+					return strings.EqualFold(v, "true")
+				}
+			}
 		}
-	}
-	// Composite actions run without secrets, so ask the parent step's context.
-	if rc.Parent != nil {
-		return rc.Parent.stepDebugEnabled()
 	}
 	return false
 }

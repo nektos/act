@@ -224,7 +224,7 @@ func TestIsStepEnabled(t *testing.T) {
 		}
 	}
 
-	log.SetLevel(log.DebugLevel)
+	setLogLevel(t, log.DebugLevel)
 	assertObject := assert.New(t)
 
 	// success()
@@ -306,7 +306,7 @@ func TestIsContinueOnError(t *testing.T) {
 		}
 	}
 
-	log.SetLevel(log.DebugLevel)
+	setLogLevel(t, log.DebugLevel)
 	assertObject := assert.New(t)
 
 	// absent
