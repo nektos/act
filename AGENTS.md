@@ -2,7 +2,7 @@
 
 Guidance for coding agents working in this repository.
 
-Act runs GitHub Actions locally. It reads `.github/workflows/`, builds an execution plan, and uses Docker to run each action. The Go version is the `go` line in `go.mod` (currently 1.26.0).
+Act runs GitHub Actions locally. It reads `.github/workflows/`, builds an execution plan, and uses Docker to run each action. The Go version is the `go` line in `go.mod` (currently 1.26.12).
 
 ## Commands
 
