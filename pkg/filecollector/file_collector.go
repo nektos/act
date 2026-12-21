@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	git "github.com/go-git/go-git/v5"
@@ -231,7 +232,7 @@ func (fc *FileCollector) CollectFiles(ctx context.Context, submodulePath []strin
 
 		// Windows file systems have no executable bit, so Go reports every
 		// file there as non-executable. The git index still has the bit.
-		if entry != nil && entry.Mode == filemode.Executable && fi.Mode()&0o111 == 0 {
+		if runtime.GOOS == "windows" && entry != nil && entry.Mode == filemode.Executable && fi.Mode()&0o111 == 0 {
 			fi = executableFileInfo{fi}
 		}
 

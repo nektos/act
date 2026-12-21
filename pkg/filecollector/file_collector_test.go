@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -109,13 +110,13 @@ func TestCopyCollectorOverwritesReadOnlyFile(t *testing.T) {
 	assert.Equal(t, os.FileMode(0o444), st.Mode().Perm())
 }
 
-func TestTarCollectorKeepsExecutableBitFromIndex(t *testing.T) {
+func TestTarCollectorExecutableBit(t *testing.T) {
 	dir := t.TempDir()
 	repo, err := git.PlainInit(dir, false)
 	assert.NoError(t, err)
 	w, err := repo.Worktree()
 	assert.NoError(t, err)
-	// Neither file is executable on disk, as in a checkout on Windows.
+	// A Windows checkout and an unstaged chmod -x on Unix look alike here.
 	for _, name := range []string{"script.sh", "data.txt"} {
 		assert.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte("x\n"), 0o600))
 		_, err = w.Add(name)
@@ -150,8 +151,13 @@ func TestTarCollectorKeepsExecutableBitFromIndex(t *testing.T) {
 		}
 		modes[h.Name] = h.Mode
 	}
+	assert.Contains(t, modes, "script.sh")
 	assert.Contains(t, modes, "data.txt")
-	assert.Equal(t, int64(0o111), modes["script.sh"]&0o111, "script.sh must be executable")
+	if runtime.GOOS == "windows" {
+		assert.Equal(t, int64(0o111), modes["script.sh"]&0o111, "use the executable bit from the index")
+	} else {
+		assert.Zero(t, modes["script.sh"]&0o111, "preserve an unstaged chmod -x")
+	}
 	assert.Equal(t, int64(0), modes["data.txt"]&0o111, "data.txt must not be executable")
 }
 
