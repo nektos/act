@@ -1,7 +1,7 @@
 FROM ubuntu:24.04@sha256:24737cef17f4e22b1977df7d9a05e77c4e28b7da5b8911f8d8ccda136bf3573c
 
 # Match go.mod and .github/workflows/checks.yml (golangci-lint-action version: v2.11.4).
-ARG GO_VERSION=1.26.0
+ARG GO_VERSION=1.26.12
 ARG GOLANGCI_LINT_VERSION=2.11.4
 
 # nodejs and npm provide npx for `make format-all` and `make pr`.
