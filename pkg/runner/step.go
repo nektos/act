@@ -342,7 +342,8 @@ func isContinueOnError(ctx context.Context, expr string, step step, _ stepStage)
 
 	rc := step.getRunContext()
 
-	continueOnError, err := EvalBool(ctx, rc.NewStepExpressionEvaluator(ctx, step), expr, exprparser.DefaultStatusCheckNone)
+	// continue-on-error belongs to the caller, so it needs the inputs of rc instead of the inputs of the step
+	continueOnError, err := EvalBool(ctx, rc.NewStepExpressionEvaluatorExt(ctx, step, true), expr, exprparser.DefaultStatusCheckNone)
 	if err != nil {
 		return false, fmt.Errorf("  \u274C  Error in continue-on-error-expression: \"continue-on-error: %s\" (%s)", expr, err)
 	}

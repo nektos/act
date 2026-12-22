@@ -345,3 +345,32 @@ func TestIsContinueOnError(t *testing.T) {
 	assertObject.False(continueOnError)
 	assertObject.NotNil(err)
 }
+
+func TestIsContinueOnErrorInputsOfUsesStep(t *testing.T) {
+	rc := &RunContext{
+		Config: &Config{Workdir: "."},
+		// inputs of the composite action which contains the step
+		Env: map[string]string{"INPUT_ALLOW-FAILURE": "true"},
+		Run: &model.Run{
+			JobID: "job1",
+			Workflow: &model.Workflow{
+				Name: "workflow1",
+				Jobs: map[string]*model.Job{
+					"job1": createJob(t, `runs-on: ubuntu-latest`, ""),
+				},
+			},
+		},
+	}
+	step := &stepActionLocal{
+		RunContext: rc,
+		Step:       &model.Step{Uses: "./action"},
+		// inputs of the action called by the step
+		env: map[string]string{"INPUT_OTHER": "value"},
+	}
+
+	for _, stage := range []stepStage{stepStageMain, stepStagePost} {
+		continueOnError, err := isContinueOnError(context.Background(), "${{ inputs.allow-failure == 'true' }}", step, stage)
+		assert.NoError(t, err)
+		assert.True(t, continueOnError)
+	}
+}
