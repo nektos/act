@@ -375,6 +375,7 @@ func NewGitCloneExecutor(input NewGitCloneExecutorInput) common.Executor {
 			}
 			if err != nil {
 				logger.Errorf("Unable to resolve %s: %v", input.Ref, err)
+				return err
 			}
 		}
 
