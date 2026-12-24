@@ -361,7 +361,21 @@ func NewGitCloneExecutor(input NewGitCloneExecutorInput) common.Executor {
 		var hash *plumbing.Hash
 		rev := plumbing.Revision(input.Ref)
 		if hash, err = r.ResolveRevision(rev); err != nil {
-			logger.Errorf("Unable to resolve %s: %v", input.Ref, err)
+			if !isOfflineMode && plumbing.IsHash(input.Ref) {
+				logger.Debugf("Commit %s is not reachable from fetched refs; fetching it directly", input.Ref)
+				shaFetchOptions := fetchOptions
+				shaFetchOptions.RefSpecs = []config.RefSpec{
+					config.RefSpec(fmt.Sprintf("%s:refs/act/%s", input.Ref, input.Ref)),
+				}
+				if fetchErr := r.FetchContext(ctx, &shaFetchOptions); fetchErr != nil && !errors.Is(fetchErr, git.NoErrAlreadyUpToDate) {
+					logger.Debugf("Unable to fetch %s directly: %v", input.Ref, fetchErr)
+				} else {
+					hash, err = r.ResolveRevision(rev)
+				}
+			}
+			if err != nil {
+				logger.Errorf("Unable to resolve %s: %v", input.Ref, err)
+			}
 		}
 
 		if hash.String() != input.Ref && len(input.Ref) >= 4 && strings.HasPrefix(hash.String(), input.Ref) {
