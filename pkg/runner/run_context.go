@@ -109,13 +109,18 @@ func (rc *RunContext) networkName() (string, bool) {
 }
 
 func getDockerDaemonSocketMountPath(daemonPath string) string {
+	return dockerDaemonSocketMountPath(daemonPath, runtime.GOOS)
+}
+
+func dockerDaemonSocketMountPath(daemonPath, goos string) string {
+	path := daemonPath
 	if protoIndex := strings.Index(daemonPath, "://"); protoIndex != -1 {
 		scheme := daemonPath[:protoIndex]
 		if strings.EqualFold(scheme, "npipe") {
 			// linux container mount on windows, use the default socket path of the VM / wsl2
 			return "/var/run/docker.sock"
 		} else if strings.EqualFold(scheme, "unix") {
-			return daemonPath[protoIndex+3:]
+			path = daemonPath[protoIndex+3:]
 		} else if strings.IndexFunc(scheme, func(r rune) bool {
 			return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z')
 		}) == -1 {
@@ -123,7 +128,14 @@ func getDockerDaemonSocketMountPath(daemonPath string) string {
 			return "/var/run/docker.sock"
 		}
 	}
-	return daemonPath
+	// Colima exposes its socket on the macOS host through a forwarded unix
+	// socket. The Docker daemon inside the Lima VM cannot bind-mount that
+	// host path (virtiofs returns EOPNOTSUPP), but the VM's own daemon socket
+	// is available at /var/run/docker.sock.
+	if goos == "darwin" && strings.Contains(filepath.ToSlash(path), "/.colima/") {
+		return "/var/run/docker.sock"
+	}
+	return path
 }
 
 // Returns the binds and mounts for the container, resolving paths as appropriate
