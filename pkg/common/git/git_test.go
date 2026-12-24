@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -320,6 +321,40 @@ func TestGitCloneExecutor(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestGitCloneExecutorFetchesUnreferencedSHA(t *testing.T) {
+	remote := testDir(t)
+	require.NoError(t, gitCmd("init", "--bare", "--initial-branch=main", remote))
+	require.NoError(t, gitCmd("-C", remote, "config", "uploadpack.allowAnySHA1InWant", "true"))
+	require.NoError(t, gitCmd("-C", remote, "config", "user.name", "Test"))
+	require.NoError(t, gitCmd("-C", remote, "config", "user.email", "test@example.com"))
+
+	work := testDir(t)
+	require.NoError(t, gitCmd("init", "--initial-branch=main", work))
+	require.NoError(t, gitCmd("-C", work, "config", "user.name", "Test"))
+	require.NoError(t, gitCmd("-C", work, "config", "user.email", "test@example.com"))
+	require.NoError(t, gitCmd("-C", work, "commit", "--allow-empty", "-m", "base"))
+	require.NoError(t, gitCmd("-C", work, "remote", "add", "origin", remote))
+	require.NoError(t, gitCmd("-C", work, "push", "origin", "main"))
+
+	// Create a commit object in the bare remote that no ref points at. A
+	// normal ref fetch never downloads it, matching force-pushed action SHAs.
+	out, err := exec.Command("git", "-C", remote, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "dangling").Output()
+	require.NoError(t, err)
+	dangling := strings.TrimSpace(string(out))
+
+	cloneDir := testDir(t)
+	clone := NewGitCloneExecutor(NewGitCloneExecutorInput{
+		URL: "file://" + remote,
+		Ref: dangling,
+		Dir: cloneDir,
+	})
+	require.NoError(t, clone(context.Background()))
+
+	out, err = exec.Command("git", "-C", cloneDir, "rev-parse", "HEAD").Output()
+	require.NoError(t, err)
+	assert.Equal(t, dangling, strings.TrimSpace(string(out)))
 }
 
 func gitConfig() {
