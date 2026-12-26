@@ -8,8 +8,10 @@ import (
 	"sort"
 	"testing"
 
+	"github.com/nektos/act/pkg/common"
 	"github.com/nektos/act/pkg/exprparser"
 	"github.com/nektos/act/pkg/model"
+	"github.com/sirupsen/logrus/hooks/test"
 	assert "github.com/stretchr/testify/assert"
 	yaml "gopkg.in/yaml.v3"
 )
@@ -368,6 +370,34 @@ func TestRewriteSubExpressionForceFormat(t *testing.T) {
 				t.Fatal(err)
 			}
 			assertObject.Equal(table.out, out, table.in)
+		})
+	}
+}
+
+func TestUnclosedExpression(t *testing.T) {
+	ctx := context.Background()
+	rc := createRunContext(t)
+	ee := rc.NewExpressionEvaluator(ctx)
+
+	for _, in := range []string{
+		"docker inspect --format '{{.State.Status}}' app\n# note: do not use ${{ in comments",
+		"}} ${{",
+		"${{ true }} ${{",
+		"${{ 'abc }}",
+	} {
+		t.Run(in, func(t *testing.T) {
+			logger, hook := test.NewNullLogger()
+			assert.Equal(t, in, ee.Interpolate(common.WithLogger(ctx, logger), in))
+			// the text can hold values passed with --env
+			assert.Len(t, hook.AllEntries(), 1)
+			assert.NotContains(t, hook.LastEntry().Message, in)
+
+			_, err := EvalBool(ctx, ee, in, exprparser.DefaultStatusCheckNone)
+			assert.ErrorContains(t, err, "unclosed")
+
+			node := &yaml.Node{}
+			assert.NoError(t, node.Encode(in))
+			assert.ErrorContains(t, ee.EvaluateYamlNode(ctx, node), "unclosed")
 		})
 	}
 }
