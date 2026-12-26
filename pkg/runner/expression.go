@@ -388,8 +388,10 @@ func (ee expressionEvaluator) Interpolate(ctx context.Context, in string) string
 
 	expr, err := rewriteSubExpression(ctx, in, true)
 	if err != nil {
-		// Keep the text as written, the same as when there is no closing "}}" at all
-		common.Logger(ctx).Errorf("Unable to interpolate expression '%s': %s", in, err)
+		// Keep the text as written, the same as when there is no closing "}}" at all.
+		// It can come from --env, so keep it out of the error log.
+		common.Logger(ctx).Errorf("Unable to interpolate expression: %s", err)
+		common.Logger(ctx).Debugf("Expression not interpolated: '%s'", in)
 		return in
 	}
 	evaluated, err := ee.evaluate(ctx, expr, exprparser.DefaultStatusCheckNone)

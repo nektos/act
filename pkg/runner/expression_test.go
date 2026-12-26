@@ -8,8 +8,10 @@ import (
 	"sort"
 	"testing"
 
+	"github.com/nektos/act/pkg/common"
 	"github.com/nektos/act/pkg/exprparser"
 	"github.com/nektos/act/pkg/model"
+	"github.com/sirupsen/logrus/hooks/test"
 	assert "github.com/stretchr/testify/assert"
 	yaml "gopkg.in/yaml.v3"
 )
@@ -384,7 +386,11 @@ func TestUnclosedExpression(t *testing.T) {
 		"${{ 'abc }}",
 	} {
 		t.Run(in, func(t *testing.T) {
-			assert.Equal(t, in, ee.Interpolate(ctx, in))
+			logger, hook := test.NewNullLogger()
+			assert.Equal(t, in, ee.Interpolate(common.WithLogger(ctx, logger), in))
+			// the text can hold values passed with --env
+			assert.Len(t, hook.AllEntries(), 1)
+			assert.NotContains(t, hook.LastEntry().Message, in)
 
 			_, err := EvalBool(ctx, ee, in, exprparser.DefaultStatusCheckNone)
 			assert.ErrorContains(t, err, "unclosed")
