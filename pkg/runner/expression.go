@@ -3,6 +3,7 @@ package runner
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"path"
 	"reflect"
@@ -251,7 +252,10 @@ func (ee expressionEvaluator) evaluateScalarYamlNode(ctx context.Context, node *
 	if !strings.Contains(in, "${{") || !strings.Contains(in, "}}") {
 		return nil, nil
 	}
-	expr, _ := rewriteSubExpression(ctx, in, false)
+	expr, err := rewriteSubExpression(ctx, in, false)
+	if err != nil {
+		return nil, err
+	}
 	res, err := ee.evaluate(ctx, expr, exprparser.DefaultStatusCheckNone)
 	if err != nil {
 		return nil, err
@@ -382,7 +386,12 @@ func (ee expressionEvaluator) Interpolate(ctx context.Context, in string) string
 		return in
 	}
 
-	expr, _ := rewriteSubExpression(ctx, in, true)
+	expr, err := rewriteSubExpression(ctx, in, true)
+	if err != nil {
+		// Keep the text as written, the same as when there is no closing "}}" at all
+		common.Logger(ctx).Errorf("Unable to interpolate expression '%s': %s", in, err)
+		return in
+	}
 	evaluated, err := ee.evaluate(ctx, expr, exprparser.DefaultStatusCheckNone)
 	if err != nil {
 		common.Logger(ctx).Errorf("Unable to interpolate expression '%s': %s", expr, err)
@@ -399,7 +408,10 @@ func (ee expressionEvaluator) Interpolate(ctx context.Context, in string) string
 
 // EvalBool evaluates an expression against given evaluator
 func EvalBool(ctx context.Context, evaluator ExpressionEvaluator, expr string, defaultStatusCheck exprparser.DefaultStatusCheck) (bool, error) {
-	nextExpr, _ := rewriteSubExpression(ctx, expr, false)
+	nextExpr, err := rewriteSubExpression(ctx, expr, false)
+	if err != nil {
+		return false, err
+	}
 
 	evaluated, err := evaluator.evaluate(ctx, nextExpr, defaultStatusCheck)
 	if err != nil {
@@ -428,7 +440,7 @@ func rewriteSubExpression(ctx context.Context, in string, forceFormat bool) (str
 		if strStart > -1 {
 			matches := strPattern.FindStringIndex(in[pos:])
 			if matches == nil {
-				panic("unclosed string.")
+				return "", errors.New("unclosed string")
 			}
 
 			strStart = -1
@@ -453,7 +465,7 @@ func rewriteSubExpression(ctx context.Context, in string, forceFormat bool) (str
 			} else if strStart > -1 {
 				pos += strStart + 1
 			} else {
-				panic("unclosed expression.")
+				return "", errors.New("unclosed expression")
 			}
 		} else {
 			exprStart = strings.Index(in[pos:], "${{")
@@ -466,6 +478,11 @@ func rewriteSubExpression(ctx context.Context, in string, forceFormat bool) (str
 				pos = len(in)
 			}
 		}
+	}
+
+	// A "${{" or quote at the very end of the input ends the loop while still open
+	if exprStart > -1 {
+		return "", errors.New("unclosed expression")
 	}
 
 	if len(results) == 1 && formatOut == "{0}" && !forceFormat {

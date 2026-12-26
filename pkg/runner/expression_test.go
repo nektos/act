@@ -371,3 +371,27 @@ func TestRewriteSubExpressionForceFormat(t *testing.T) {
 		})
 	}
 }
+
+func TestUnclosedExpression(t *testing.T) {
+	ctx := context.Background()
+	rc := createRunContext(t)
+	ee := rc.NewExpressionEvaluator(ctx)
+
+	for _, in := range []string{
+		"docker inspect --format '{{.State.Status}}' app\n# note: do not use ${{ in comments",
+		"}} ${{",
+		"${{ true }} ${{",
+		"${{ 'abc }}",
+	} {
+		t.Run(in, func(t *testing.T) {
+			assert.Equal(t, in, ee.Interpolate(ctx, in))
+
+			_, err := EvalBool(ctx, ee, in, exprparser.DefaultStatusCheckNone)
+			assert.ErrorContains(t, err, "unclosed")
+
+			node := &yaml.Node{}
+			assert.NoError(t, node.Encode(in))
+			assert.ErrorContains(t, ee.EvaluateYamlNode(ctx, node), "unclosed")
+		})
+	}
+}
