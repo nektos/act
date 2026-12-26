@@ -569,18 +569,17 @@ func setupWorkflowInputs(ctx context.Context, inputs *map[string]interface{}, rc
 func getWorkflowSecrets(ctx context.Context, rc *RunContext) map[string]string {
 	if rc.caller != nil {
 		job := rc.caller.runContext.Run.Job()
-		secrets := job.Secrets()
+		secrets := map[string]string{}
 
-		if secrets == nil && job.InheritSecrets() {
-			secrets = rc.caller.runContext.Config.Secrets
-		}
-
-		if secrets == nil {
-			secrets = map[string]string{}
-		}
-
-		for k, v := range secrets {
-			secrets[k] = rc.caller.runContext.ExprEval.Interpolate(ctx, v)
+		if explicit := job.Secrets(); explicit != nil {
+			for k, v := range explicit {
+				secrets[k] = rc.caller.runContext.ExprEval.Interpolate(ctx, v)
+			}
+		} else if job.InheritSecrets() {
+			// Inherited values are already resolved; copy without evaluating them.
+			for k, v := range rc.caller.runContext.Config.Secrets {
+				secrets[k] = v
+			}
 		}
 
 		return secrets
