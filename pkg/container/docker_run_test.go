@@ -10,6 +10,7 @@ import (
 	"net"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/moby/moby/api/pkg/stdcopy"
@@ -190,12 +191,22 @@ func TestDockerExecPreservesFinalLine(t *testing.T) {
 		stream   stdcopy.StdType
 		terminal bool
 		chunks   []string
+		readErr  error
 	}{
 		{name: "stdout_with_newline", stream: stdcopy.Stdout, chunks: []string{"stdout\n"}},
 		{name: "stderr_with_newline", stream: stdcopy.Stderr, chunks: []string{"stderr\n"}},
 		{name: "stdout_without_newline", stream: stdcopy.Stdout, chunks: []string{"first line\n", "final ", "stdout"}},
 		{name: "stderr_without_newline", stream: stdcopy.Stderr, chunks: []string{"final ", "stderr"}},
 		{name: "tty_without_newline", terminal: true, chunks: []string{"terminal output"}},
+		{name: "stdout_read_error", stream: stdcopy.Stdout, chunks: []string{"partial stdout"}, readErr: io.ErrUnexpectedEOF},
+		{name: "stderr_read_error", stream: stdcopy.Stderr, chunks: []string{"partial stderr"}, readErr: io.ErrUnexpectedEOF},
+		{name: "tty_read_error", terminal: true, chunks: []string{"partial tty"}, readErr: io.ErrUnexpectedEOF},
+	}
+	lineWriter := func(dst *strings.Builder) io.Writer {
+		return common.NewLineWriter(func(line string) bool {
+			dst.WriteString(line)
+			return true
+		})
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -210,16 +221,26 @@ func TestDockerExecPreservesFinalLine(t *testing.T) {
 				input.WriteString(chunk)
 			}
 
-			var logged strings.Builder
-			writer := common.NewLineWriter(func(line string) bool {
-				logged.WriteString(line)
-				return true
-			})
-			cr := &containerReference{input: &NewContainerInput{Stdout: writer, Stderr: writer}}
-			response := client.HijackedResponse{Reader: bufio.NewReader(&input)}
+			var reader io.Reader = &input
+			if test.readErr != nil {
+				reader = io.MultiReader(reader, iotest.ErrReader(test.readErr))
+			}
+			var stdout, stderr strings.Builder
+			cr := &containerReference{input: &NewContainerInput{
+				Stdout: lineWriter(&stdout),
+				Stderr: lineWriter(&stderr),
+			}}
+			response := client.HijackedResponse{Reader: bufio.NewReader(reader)}
 
 			require.NoError(t, cr.waitForCommand(t.Context(), test.terminal, response))
-			assert.Equal(t, strings.Join(test.chunks, ""), logged.String())
+			want := strings.Join(test.chunks, "")
+			if test.stream == stdcopy.Stderr {
+				assert.Equal(t, want, stderr.String())
+				assert.Empty(t, stdout.String())
+			} else {
+				assert.Equal(t, want, stdout.String())
+				assert.Empty(t, stderr.String())
+			}
 		})
 	}
 }

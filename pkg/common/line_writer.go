@@ -21,6 +21,7 @@ func NewLineWriter(handlers ...LineHandler) io.Writer {
 }
 
 // FlushLineWriter emits the remaining output from a writer created by NewLineWriter.
+// Callers must not flush a writer concurrently with writes to it.
 func FlushLineWriter(w io.Writer) {
 	lw, ok := w.(*lineWriter)
 	if !ok || lw.buffer.Len() == 0 {

@@ -717,7 +717,6 @@ func (cr *containerReference) waitForCommand(ctx context.Context, isTerminal boo
 	case err := <-cmdResponse:
 		if err != nil {
 			logger.Error(err)
-			return nil
 		}
 
 		common.FlushLineWriter(outWriter)
