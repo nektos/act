@@ -4,17 +4,21 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"net"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
+	"github.com/moby/moby/api/pkg/stdcopy"
 	"github.com/moby/moby/client"
 	"github.com/nektos/act/pkg/common"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 )
 
 func TestDocker(t *testing.T) {
@@ -177,6 +181,68 @@ func TestDockerExecFailure(t *testing.T) {
 
 	conn.AssertExpectations(t)
 	cli.AssertExpectations(t)
+}
+
+func TestDockerExecPreservesFinalLine(t *testing.T) {
+	t.Setenv("NORAW", "")
+
+	tests := []struct {
+		name     string
+		stream   stdcopy.StdType
+		terminal bool
+		chunks   []string
+		readErr  error
+	}{
+		{name: "stdout_with_newline", stream: stdcopy.Stdout, chunks: []string{"stdout\n"}},
+		{name: "stderr_with_newline", stream: stdcopy.Stderr, chunks: []string{"stderr\n"}},
+		{name: "stdout_without_newline", stream: stdcopy.Stdout, chunks: []string{"first line\n", "final ", "stdout"}},
+		{name: "stderr_without_newline", stream: stdcopy.Stderr, chunks: []string{"final ", "stderr"}},
+		{name: "tty_without_newline", terminal: true, chunks: []string{"terminal output"}},
+		{name: "stdout_read_error", stream: stdcopy.Stdout, chunks: []string{"partial stdout"}, readErr: io.ErrUnexpectedEOF},
+		{name: "stderr_read_error", stream: stdcopy.Stderr, chunks: []string{"partial stderr"}, readErr: io.ErrUnexpectedEOF},
+		{name: "tty_read_error", terminal: true, chunks: []string{"partial tty"}, readErr: io.ErrUnexpectedEOF},
+	}
+	lineWriter := func(dst *strings.Builder) io.Writer {
+		return common.NewLineWriter(func(line string) bool {
+			dst.WriteString(line)
+			return true
+		})
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var input bytes.Buffer
+			for _, chunk := range test.chunks {
+				if !test.terminal {
+					var header [8]byte
+					header[0] = byte(test.stream)
+					binary.BigEndian.PutUint32(header[4:], uint32(len(chunk)))
+					input.Write(header[:])
+				}
+				input.WriteString(chunk)
+			}
+
+			var reader io.Reader = &input
+			if test.readErr != nil {
+				reader = io.MultiReader(reader, iotest.ErrReader(test.readErr))
+			}
+			var stdout, stderr strings.Builder
+			cr := &containerReference{input: &NewContainerInput{
+				Stdout: lineWriter(&stdout),
+				Stderr: lineWriter(&stderr),
+			}}
+			response := client.HijackedResponse{Reader: bufio.NewReader(reader)}
+
+			require.NoError(t, cr.waitForCommand(t.Context(), test.terminal, response))
+			want := strings.Join(test.chunks, "")
+			if test.stream == stdcopy.Stderr {
+				assert.Equal(t, want, stderr.String())
+				assert.Empty(t, stdout.String())
+			} else {
+				assert.Equal(t, want, stdout.String())
+				assert.Empty(t, stderr.String())
+			}
+		})
+	}
 }
 
 func TestDockerCopyTarStream(t *testing.T) {

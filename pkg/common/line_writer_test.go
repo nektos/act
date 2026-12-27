@@ -1,9 +1,11 @@
 package common
 
 import (
+	"io"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestLineWriter(t *testing.T) {
@@ -34,4 +36,22 @@ func TestLineWriter(t *testing.T) {
 	assert.Equal("extra line\n", lines[1])
 	assert.Equal(" and another\n", lines[2])
 	assert.Equal("last line\n", lines[3])
+}
+
+func TestFlushLineWriter(t *testing.T) {
+	var lines []string
+	writer := NewLineWriter(func(line string) bool {
+		lines = append(lines, line)
+		return true
+	})
+
+	_, err := io.WriteString(writer, "first line\nfinal ")
+	require.NoError(t, err)
+	_, err = io.WriteString(writer, "line")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"first line\n"}, lines)
+
+	FlushLineWriter(writer)
+	FlushLineWriter(writer)
+	assert.Equal(t, []string{"first line\n", "final line"}, lines)
 }
