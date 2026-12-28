@@ -158,6 +158,7 @@ func (runner *runnerImpl) NewPlanExecutor(plan *model.Plan) common.Executor {
 				// log.Debugf("Job.RawSecrets: %v", job.RawSecrets)
 				log.Debugf("Job.Result: %v", job.Result)
 
+				originalMaxParallelString := ""
 				if job.Strategy != nil {
 					log.Debugf("Job.Strategy.FailFast: %v", job.Strategy.FailFast)
 					log.Debugf("Job.Strategy.MaxParallel: %v", job.Strategy.MaxParallel)
@@ -166,7 +167,21 @@ func (runner *runnerImpl) NewPlanExecutor(plan *model.Plan) common.Executor {
 					log.Debugf("Job.Strategy.RawMatrix: %v", job.Strategy.RawMatrix)
 
 					strategyRc := runner.newRunContext(ctx, run, nil)
-					if err := strategyRc.NewExpressionEvaluator(ctx).EvaluateYamlNode(ctx, &job.Strategy.RawMatrix); err != nil {
+					evaluator := strategyRc.NewExpressionEvaluator(ctx)
+
+					if job.Strategy.MaxParallelString != "" {
+						originalMaxParallelString = job.Strategy.MaxParallelString
+						evaluated := evaluator.Interpolate(ctx, originalMaxParallelString)
+						if evaluated == "" {
+							log.Errorf("Error while evaluating max-parallel expression: %v", originalMaxParallelString)
+
+							// forces GetMaxParallel to call strconv.Atoi to fail
+							evaluated = "invalid"
+						}
+						job.Strategy.MaxParallelString = evaluated
+					}
+
+					if err := evaluator.EvaluateYamlNode(ctx, &job.Strategy.RawMatrix); err != nil {
 						log.Errorf("Error while evaluating matrix: %v", err)
 					}
 				}
@@ -178,6 +193,9 @@ func (runner *runnerImpl) NewPlanExecutor(plan *model.Plan) common.Executor {
 					log.Debugf("Job Matrices: %v", m)
 					log.Debugf("Runner Matrices: %v", runner.config.Matrix)
 					matrixes = selectMatrixes(m, runner.config.Matrix)
+				}
+				if originalMaxParallelString != "" {
+					job.Strategy.MaxParallelString = originalMaxParallelString
 				}
 				log.Debugf("Final matrix after applying user inclusions '%v'", matrixes)
 

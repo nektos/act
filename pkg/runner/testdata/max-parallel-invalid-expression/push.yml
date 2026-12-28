@@ -1,0 +1,12 @@
+name: max-parallel-invalid-expression
+on: push
+
+jobs:
+  invalid:
+    runs-on: ubuntu-latest
+    strategy:
+      max-parallel: ${{ fromJSON('invalid') }}
+      matrix:
+        n: [1, 2]
+    steps:
+      - run: echo ${{ matrix.n }}

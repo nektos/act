@@ -1,0 +1,20 @@
+name: max-parallel-expression
+on: push
+
+jobs:
+  event:
+    runs-on: ubuntu-latest
+    strategy:
+      max-parallel: ${{ github.event.act && 1 || 4 }}
+      matrix:
+        n: [1, 2]
+    steps:
+      - run: echo ${{ matrix.n }}
+  vars:
+    runs-on: ubuntu-latest
+    strategy:
+      max-parallel: ${{ vars.MAX_PARALLEL }}
+      matrix:
+        n: [1, 2]
+    steps:
+      - run: echo ${{ matrix.n }}
