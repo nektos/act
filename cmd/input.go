@@ -42,6 +42,7 @@ type Input struct {
 	containerCapAdd                    []string
 	containerCapDrop                   []string
 	autoRemove                         bool
+	shell                              bool
 	artifactServerPath                 string
 	artifactServerAddr                 string
 	artifactServerPort                 string
