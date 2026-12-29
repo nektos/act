@@ -389,7 +389,7 @@ func (impl *interperterImpl) compareValues(leftValue reflect.Value, rightValue r
 	}
 
 	switch leftValue.Kind() {
-	case reflect.Bool:
+	case reflect.Bool, reflect.Invalid:
 		return impl.compareNumber(float64(impl.coerceToNumber(leftValue).Int()), float64(impl.coerceToNumber(rightValue).Int()), kind)
 	case reflect.String:
 		return impl.compareString(strings.ToLower(leftValue.String()), strings.ToLower(rightValue.String()), kind)
@@ -407,14 +407,6 @@ func (impl *interperterImpl) compareValues(leftValue reflect.Value, rightValue r
 		}
 
 		return impl.compareNumber(leftValue.Float(), rightValue.Float(), kind)
-
-	case reflect.Invalid:
-		if rightValue.Kind() == reflect.Invalid {
-			return true, nil
-		}
-
-		// not possible situation - params are converted to the same type in code above
-		return nil, fmt.Errorf("Compare params of Invalid type: left: %+v, right: %+v", leftValue.Kind(), rightValue.Kind())
 
 	default:
 		return nil, fmt.Errorf("Compare not implemented for types: left: %+v, right: %+v", leftValue.Kind(), rightValue.Kind())
