@@ -28,7 +28,8 @@ func (rc *RunContext) openShell(ctx context.Context) {
 	}
 	env = rc.withGithubEnv(ctx, rc.getGithubContext(ctx), env)
 	rc.ApplyExtraPath(ctx, &env)
-	eval := rc.NewExpressionEvaluatorWithEnv(ctx, env)
+	// against the job environment, as for a run step, not the map the loop writes
+	eval := rc.NewExpressionEvaluator(ctx)
 	for k, v := range env {
 		env[k] = eval.Interpolate(ctx, v)
 	}
@@ -38,6 +39,10 @@ func (rc *RunContext) openShell(ctx context.Context) {
 	if workdir == "" {
 		workdir = rc.Run.Workflow.Defaults.Run.WorkingDirectory
 	}
+
+	// an interrupt from outside cancels only the job context
+	ctx, cancel := common.EarlyCancelContext(ctx)
+	defer cancel()
 
 	logger.Infof("Opening a shell in the container for job %s, exit it to continue", rc.JobName)
 	if err := shell.Shell(env, workdir)(ctx); err != nil {
