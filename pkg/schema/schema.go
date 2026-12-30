@@ -85,8 +85,9 @@ type SequenceDefinition struct {
 }
 
 type StringDefinition struct {
-	Constant     string
-	IsExpression bool `json:"is-expression"`
+	Constant        string
+	IsExpression    bool `json:"is-expression"`
+	RequireNonEmpty bool `json:"require-non-empty"`
 }
 
 type NumberDefinition struct {
@@ -289,6 +290,9 @@ func (s *Node) checkString(node *yaml.Node, def Definition) error {
 	val := node.Value
 	if def.String.Constant != "" && def.String.Constant != val {
 		return fmt.Errorf("%sExpected %s got %s", formatLocation(node), def.String.Constant, val)
+	}
+	if def.String.RequireNonEmpty && val == "" {
+		return fmt.Errorf("%sExpected a non-empty string", formatLocation(node))
 	}
 	if def.String.IsExpression {
 		parser := actionlint.NewExprParser()
