@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sort"
 	"strings"
 	"sync"
 
@@ -144,7 +145,7 @@ func withStepLogger(ctx context.Context, stepID string, stepName string, stageNa
 type entryProcessor func(entry *logrus.Entry) *logrus.Entry
 
 func valueMasker(insecureSecrets bool, secrets map[string]string) entryProcessor {
-	ssecrets := []string{}
+	ssecrets := make([]string, 0, len(secrets))
 	for _, v := range secrets {
 		ssecrets = append(ssecrets, v)
 	}
@@ -154,21 +155,142 @@ func valueMasker(insecureSecrets bool, secrets map[string]string) entryProcessor
 		}
 
 		masks := Masks(entry.Context)
-
-		for _, v := range ssecrets {
-			if v != "" {
-				entry.Message = strings.ReplaceAll(entry.Message, v, "***")
-			}
+		// Dup copies Data shallowly and omits Message, Level, Caller, and Buffer.
+		// Mask the message and Data on that copy. Nested maps and slices are
+		// deep-copied: matrix is the live job matrix, and kvPairs is reused to
+		// set outputs and env, so neither map may be mutated.
+		masked := entry.Dup()
+		masked.Level = entry.Level
+		masked.Caller = entry.Caller
+		masked.Buffer = entry.Buffer
+		masked.Message = maskValues(entry.Message, ssecrets, *masks)
+		if len(entry.Data) == 0 {
+			masked.Data = entry.Data
+			return masked
 		}
-
-		for _, v := range *masks {
-			if v != "" {
-				entry.Message = strings.ReplaceAll(entry.Message, v, "***")
-			}
+		for k, v := range masked.Data {
+			masked.Data[k] = maskLogValue(v, ssecrets, *masks)
 		}
-
-		return entry
+		return masked
 	}
+}
+
+// maskLogValue redacts secrets in one structured field. Maps and slices are
+// copied so the caller's containers stay unchanged. Bools and numbers are
+// returned as-is.
+func maskLogValue(v any, secrets, masks []string) any {
+	switch val := v.(type) {
+	case string:
+		if val == "" {
+			return val
+		}
+		return maskValues(val, secrets, masks)
+	case []byte:
+		if len(val) == 0 {
+			return val
+		}
+		return []byte(maskValues(string(val), secrets, masks))
+	case map[string]string:
+		return maskStringMap(val, secrets, masks)
+	case map[string]any:
+		return maskAnyMap(val, secrets, masks)
+	case logrus.Fields:
+		// Conversion shares the backing map; maskAnyMap only reads it.
+		return logrus.Fields(maskAnyMap(map[string]any(val), secrets, masks))
+	case []string:
+		return maskStringSlice(val, secrets, masks)
+	case []any:
+		return maskAnySlice(val, secrets, masks)
+	default:
+		return v
+	}
+}
+
+func maskStringMap(in map[string]string, secrets, masks []string) map[string]string {
+	if in == nil {
+		return nil
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		if v == "" {
+			out[k] = v
+			continue
+		}
+		out[k] = maskValues(v, secrets, masks)
+	}
+	return out
+}
+
+func maskAnyMap(in map[string]any, secrets, masks []string) map[string]any {
+	if in == nil {
+		return nil
+	}
+	out := make(map[string]any, len(in))
+	for k, v := range in {
+		out[k] = maskLogValue(v, secrets, masks)
+	}
+	return out
+}
+
+func maskStringSlice(in []string, secrets, masks []string) []string {
+	if in == nil {
+		return nil
+	}
+	out := make([]string, len(in))
+	for i, v := range in {
+		if v == "" {
+			out[i] = v
+			continue
+		}
+		out[i] = maskValues(v, secrets, masks)
+	}
+	return out
+}
+
+func maskAnySlice(in []any, secrets, masks []string) []any {
+	if in == nil {
+		return nil
+	}
+	out := make([]any, len(in))
+	for i, v := range in {
+		out[i] = maskLogValue(v, secrets, masks)
+	}
+	return out
+}
+
+// maskValues redacts secrets and ::add-mask:: values in one pass.
+// Longer values are applied first so a short value nested inside a longer one
+// cannot be replaced early and leave the rest of the longer value visible.
+// Equal lengths break ties lexically so the result does not depend on map iteration.
+func maskValues(message string, secrets, masks []string) string {
+	values := make([]string, 0, len(secrets)+len(masks))
+	seen := make(map[string]struct{}, len(secrets)+len(masks))
+	for _, group := range [][]string{secrets, masks} {
+		for _, v := range group {
+			if v == "" {
+				continue
+			}
+			if _, ok := seen[v]; ok {
+				continue
+			}
+			seen[v] = struct{}{}
+			values = append(values, v)
+		}
+	}
+	sort.Slice(values, func(i, j int) bool {
+		if len(values[i]) != len(values[j]) {
+			return len(values[i]) > len(values[j])
+		}
+		return values[i] < values[j]
+	})
+	if len(values) == 0 {
+		return message
+	}
+	oldnew := make([]string, 0, len(values)*2)
+	for _, v := range values {
+		oldnew = append(oldnew, v, "***")
+	}
+	return strings.NewReplacer(oldnew...).Replace(message)
 }
 
 type maskedFormatter struct {
@@ -199,13 +321,16 @@ func (f *jobLogFormatter) Format(entry *logrus.Entry) ([]byte, error) {
 }
 
 func (f *jobLogFormatter) printColored(b *bytes.Buffer, entry *logrus.Entry) {
-	entry.Message = strings.TrimSuffix(entry.Message, "\n")
+	entry.Message = sanitizeTerminal(strings.TrimSuffix(entry.Message, "\n"))
 
 	var job any
 	if f.logPrefixJobID {
 		job = entry.Data["jobID"]
 	} else {
 		job = entry.Data["job"]
+	}
+	if name, ok := job.(string); ok {
+		job = sanitizeTerminal(name)
 	}
 
 	debugFlag := ""
@@ -223,13 +348,16 @@ func (f *jobLogFormatter) printColored(b *bytes.Buffer, entry *logrus.Entry) {
 }
 
 func (f *jobLogFormatter) print(b *bytes.Buffer, entry *logrus.Entry) {
-	entry.Message = strings.TrimSuffix(entry.Message, "\n")
+	entry.Message = sanitizeTerminal(strings.TrimSuffix(entry.Message, "\n"))
 
 	var job any
 	if f.logPrefixJobID {
 		job = entry.Data["jobID"]
 	} else {
 		job = entry.Data["job"]
+	}
+	if name, ok := job.(string); ok {
+		job = sanitizeTerminal(name)
 	}
 
 	debugFlag := ""
