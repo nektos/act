@@ -65,6 +65,7 @@ type Config struct {
 	ContainerNetworkMode               docker_container.NetworkMode // the network mode of job containers (the value of --network)
 	ActionCache                        ActionCache                  // Use a custom ActionCache Implementation
 	ConcurrentJobs                     int                          // Number of max concurrent jobs
+	Shell                              bool                         // open an interactive shell in the job container when a job ends
 }
 
 func (config *Config) GetConcurrentJobs() int {
@@ -188,6 +189,10 @@ func (runner *runnerImpl) NewPlanExecutor(plan *model.Plan) common.Executor {
 
 				if len(matrixes) < maxParallel {
 					maxParallel = len(matrixes)
+				}
+				// matrix jobs cannot share one terminal
+				if runner.config.Shell {
+					maxParallel = 1
 				}
 
 				for i, matrix := range matrixes {

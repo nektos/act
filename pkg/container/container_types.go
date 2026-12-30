@@ -90,3 +90,8 @@ const (
 	HealthHealthy
 	HealthUnHealthy
 )
+
+// Shell is implemented by environments that can attach the terminal to an interactive shell
+type Shell interface {
+	Shell(env map[string]string, workdir string) common.Executor
+}
