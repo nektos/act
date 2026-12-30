@@ -7,6 +7,41 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+func TestRunsOnRequiresNonEmptyLabels(t *testing.T) {
+	for _, tc := range []struct {
+		labels  string
+		wantErr bool
+	}{
+		{`""`, true},
+		{`[self-hosted, ""]`, true},
+		{`[self-hosted, linux]`, false},
+		{`${{ matrix.os }}`, false},
+	} {
+		t.Run(tc.labels, func(t *testing.T) {
+			var node yaml.Node
+			err := yaml.Unmarshal([]byte(`
+on: push
+jobs:
+  build:
+    runs-on: `+tc.labels+`
+    env:
+      OPTIONAL: ""
+    steps:
+      - run: echo ok
+`), &node)
+			if !assert.NoError(t, err) {
+				return
+			}
+			err = (&Node{Definition: "workflow-root", Schema: GetWorkflowSchema()}).UnmarshalYAML(&node)
+			if tc.wantErr {
+				assert.ErrorContains(t, err, "Expected a non-empty string")
+			} else {
+				assert.NoError(t, err)
+			}
+		})
+	}
+}
+
 func TestAdditionalFunctions(t *testing.T) {
 	var node yaml.Node
 	err := yaml.Unmarshal([]byte(`
