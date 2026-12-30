@@ -12,7 +12,8 @@ import (
 // see, and waits for it to exit. A shell that cannot be opened does not fail the job.
 func (rc *RunContext) openShell(ctx context.Context) {
 	logger := common.Logger(ctx)
-	if ctx.Err() != nil {
+	// the first Ctrl+C cancels only the job context, a cancelled job gets no shell
+	if cancelled := common.JobCancelContext(ctx); ctx.Err() != nil || (cancelled != nil && cancelled.Err() != nil) {
 		return
 	}
 	shell, ok := rc.JobContainer.(container.Shell)
@@ -21,11 +22,25 @@ func (rc *RunContext) openShell(ctx context.Context) {
 		return
 	}
 	env := maps.Clone(rc.GetEnv())
+	job := rc.Run.Job()
+	if c := job.Container(); c != nil {
+		maps.Copy(env, c.Env)
+	}
 	env = rc.withGithubEnv(ctx, rc.getGithubContext(ctx), env)
 	rc.ApplyExtraPath(ctx, &env)
+	eval := rc.NewExpressionEvaluatorWithEnv(ctx, env)
+	for k, v := range env {
+		env[k] = eval.Interpolate(ctx, v)
+	}
+
+	// same precedence as a run step
+	workdir := eval.Interpolate(ctx, job.Defaults.Run.WorkingDirectory)
+	if workdir == "" {
+		workdir = rc.Run.Workflow.Defaults.Run.WorkingDirectory
+	}
 
 	logger.Infof("Opening a shell in the container for job %s, exit it to continue", rc.JobName)
-	if err := shell.Shell(env, "")(ctx); err != nil {
+	if err := shell.Shell(env, workdir)(ctx); err != nil {
 		logger.Warnf("shell in the container for job %s: %v", rc.JobName, err)
 	}
 }

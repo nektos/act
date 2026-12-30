@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"sync"
 
 	"github.com/moby/moby/client"
@@ -56,8 +57,11 @@ func (cr *containerReference) shell(env map[string]string, workdir string) commo
 		if cr.id == "" {
 			return fmt.Errorf("container %s does not exist", cr.input.Name)
 		}
-		if workdir == "" {
+		switch {
+		case workdir == "":
 			workdir = cr.input.WorkingDir
+		case !strings.HasPrefix(workdir, "/"):
+			workdir = cr.input.WorkingDir + "/" + workdir
 		}
 		envList := make([]string, 0, len(env)+1)
 		if t := os.Getenv("TERM"); t != "" {
@@ -84,6 +88,8 @@ func (cr *containerReference) shell(env map[string]string, workdir string) commo
 			return fmt.Errorf("failed to attach to exec: %w", err)
 		}
 		defer resp.Close()
+		// a write to a shell that stopped reading blocks, closing the connection releases it
+		defer context.AfterFunc(ctx, resp.Close)()
 
 		if width, height, err := term.GetSize(int(os.Stdout.Fd())); err == nil {
 			if _, err := cr.cli.ExecResize(ctx, idResp.ID, client.ExecResizeOptions{Width: uint(width), Height: uint(height)}); err != nil {
@@ -95,7 +101,11 @@ func (cr *containerReference) shell(env map[string]string, workdir string) commo
 		if err != nil {
 			return fmt.Errorf("failed to set the terminal to raw mode: %w", err)
 		}
-		defer func() { _ = term.Restore(int(os.Stdin.Fd()), state) }()
+		defer func() {
+			if err := term.Restore(int(os.Stdin.Fd()), state); err != nil {
+				common.Logger(ctx).Warnf("failed to restore the terminal: %v", err)
+			}
+		}()
 
 		done := make(chan error, 1)
 		go func() {
@@ -109,7 +119,9 @@ func (cr *containerReference) shell(env map[string]string, workdir string) commo
 			case chunk, ok := <-input:
 				if !ok {
 					input = nil
-					_ = resp.CloseWrite()
+					if err := resp.CloseWrite(); err != nil {
+						common.Logger(ctx).Debugf("failed to close the shell input: %v", err)
+					}
 					continue
 				}
 				if _, err := resp.Conn.Write(chunk); err != nil {
