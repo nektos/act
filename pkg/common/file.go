@@ -24,9 +24,13 @@ func CopyFile(source string, dest string) (err error) {
 
 	_, err = io.Copy(destfile, sourcefile)
 	if err == nil {
-		sourceinfo, err := os.Stat(source)
+		var sourceinfo os.FileInfo
+		sourceinfo, err = os.Stat(source)
 		if err != nil {
-			_ = os.Chmod(dest, sourceinfo.Mode())
+			return fmt.Errorf("failed to stat source file %q: %w", source, err)
+		}
+		if err = os.Chmod(dest, sourceinfo.Mode()); err != nil {
+			return fmt.Errorf("failed to chmod destination file %q: %w", dest, err)
 		}
 	}
 
