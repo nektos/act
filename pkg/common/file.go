@@ -29,7 +29,9 @@ func CopyFile(source string, dest string) (err error) {
 		if err != nil {
 			return fmt.Errorf("failed to stat source file %q: %w", source, err)
 		}
-		_ = os.Chmod(dest, sourceinfo.Mode())
+		if err = os.Chmod(dest, sourceinfo.Mode()); err != nil {
+			return fmt.Errorf("failed to chmod destination file %q: %w", dest, err)
+		}
 	}
 
 	return
