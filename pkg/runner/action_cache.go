@@ -165,14 +165,20 @@ func (c GoGitActionCache) GetTarArchive(ctx context.Context, cacheDir, sha, incl
 		defer close(ch)
 		tw := tar.NewWriter(wpipe)
 		cleanIncludePrefix := path.Clean(includePrefix)
-		wpipe.CloseWithError(files.ForEach(func(f *object.File) error {
-			return actionCacheCopyFileOrDir(ctx, cleanIncludePrefix, t, tw, f.Name, f)
-		}))
+		err := files.ForEach(func(f *object.File) error {
+			return actionCacheCopyFileOrDir(ctx, cleanIncludePrefix, t, tw, f.Name, f, 0)
+		})
+		if err == nil {
+			err = tw.Close()
+		}
+		wpipe.CloseWithError(err)
 	}()
 	return rpipe, err
 }
 
-func actionCacheCopyFileOrDir(ctx context.Context, cleanIncludePrefix string, t *object.Tree, tw *tar.Writer, origin string, f *object.File) error {
+const maxActionCacheSymlinkDepth = 40
+
+func actionCacheCopyFileOrDir(ctx context.Context, cleanIncludePrefix string, t *object.Tree, tw *tar.Writer, origin string, f *object.File, depth int) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -187,6 +193,9 @@ func actionCacheCopyFileOrDir(ctx context.Context, cleanIncludePrefix string, t 
 		return err
 	}
 	if fmode&fs.ModeSymlink == fs.ModeSymlink {
+		if depth >= maxActionCacheSymlinkDepth {
+			return fmt.Errorf("%s: too many levels of symbolic links", origin)
+		}
 		content, err := f.Contents()
 		if err != nil {
 			return err
@@ -197,15 +206,17 @@ func actionCacheCopyFileOrDir(ctx context.Context, cleanIncludePrefix string, t 
 		subtree, err := t.Tree(destPath)
 		if err == nil {
 			return subtree.Files().ForEach(func(ft *object.File) error {
-				return actionCacheCopyFileOrDir(ctx, cleanIncludePrefix, t, tw, origin+strings.TrimPrefix(ft.Name, f.Name), f)
+				targetFile := *ft
+				targetFile.Name = path.Join(destPath, ft.Name)
+				return actionCacheCopyFileOrDir(ctx, cleanIncludePrefix, t, tw, path.Join(origin, ft.Name), &targetFile, depth+1)
 			})
 		}
 
-		f, err := t.File(destPath)
+		target, err := t.File(destPath)
 		if err != nil {
 			return fmt.Errorf("%s (%s): %w", destPath, origin, err)
 		}
-		return actionCacheCopyFileOrDir(ctx, cleanIncludePrefix, t, tw, origin, f)
+		return actionCacheCopyFileOrDir(ctx, cleanIncludePrefix, t, tw, origin, target, depth+1)
 	}
 	header, err := tar.FileInfoHeader(&GitFileInfo{
 		name: name,
@@ -223,6 +234,7 @@ func actionCacheCopyFileOrDir(ctx context.Context, cleanIncludePrefix string, t 
 	if err != nil {
 		return err
 	}
+	defer reader.Close()
 	_, err = io.Copy(tw, reader)
 	return err
 }
