@@ -50,7 +50,10 @@ func TestOperators(t *testing.T) {
 		{"github.action[0]", nil, "string-index", ""},
 		{"github.action['0']", nil, "string-index", ""},
 		{"fromJSON('[0,1]')[1]", 1.0, "array-index", ""},
-		{"fromJSON('[0,1]')[1.1]", nil, "array-index", ""},
+		{`fromJSON('["linux","windows"]')[fromJSON('1')]`, "windows", "array-index-from-json", ""},
+		{"fromJSON('[0,1]')[1.1]", 1.0, "array-index-fraction", ""},
+		{"fromJSON('[0,1]')[-0.1]", nil, "array-index-negative-fraction", ""},
+		{"fromJSON('[0,1]')[fromJSON('2')]", nil, "array-index-from-json-out-of-bounds", ""},
 		// Disabled weird things are happening
 		// {"fromJSON('[0,1]')['1.1']", nil, "array-index", ""},
 		{"(github.event.commits.*.author.username)[0]", "someone", "array-index-0", ""},
