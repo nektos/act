@@ -155,6 +155,7 @@ func parseKeyValuePairs(kvPairs string, separator string) map[string]string {
 	}
 	return rtn
 }
+
 var (
 	commandDataUnescaper = strings.NewReplacer(
 		"%25", "%",
