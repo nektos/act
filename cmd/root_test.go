@@ -130,6 +130,55 @@ func TestPrepareArtifactServerUsesLoopbackOnLinuxHostNetwork(t *testing.T) {
 	assert.Equal(t, "10.9.8.7", addr)
 }
 
+func TestContainerHostAlias(t *testing.T) {
+	tests := []struct {
+		name       string
+		goos       string
+		dockerHost string
+		dockerOS   string
+		want       string
+	}{
+		{name: "docker desktop on linux or wsl", goos: "linux", dockerHost: "unix:///var/run/docker.sock", dockerOS: "Docker Desktop", want: "host.docker.internal"},
+		{name: "default endpoint", goos: "linux", dockerOS: "Docker Desktop", want: "host.docker.internal"},
+		{name: "local docker desktop over tcp", goos: "linux", dockerHost: "tcp://localhost:2375", dockerOS: "Docker Desktop", want: "host.docker.internal"},
+		{name: "remote docker desktop over ssh", goos: "linux", dockerHost: "ssh://user@example.com", dockerOS: "Docker Desktop"},
+		{name: "remote docker desktop over tcp", goos: "linux", dockerHost: "tcp://192.0.2.1:2376", dockerOS: "Docker Desktop"},
+		{name: "docker engine on linux", goos: "linux", dockerOS: "Ubuntu 24.04.3 LTS"},
+		{name: "no daemon", goos: "linux", dockerOS: ""},
+		{name: "docker desktop on macos", goos: "darwin", dockerOS: "Docker Desktop"},
+		{name: "docker desktop on windows", goos: "windows", dockerOS: "Docker Desktop"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := containerHostAlias(tt.goos, tt.dockerHost, func() string { return tt.dockerOS })
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestIsLocalDaemon(t *testing.T) {
+	tests := map[string]bool{
+		"":                              true,
+		"unix:///var/run/docker.sock":   true,
+		"tcp://localhost:2375":          true,
+		"tcp://127.0.0.1:2375":          true,
+		"tcp://127.0.0.2:2375":          true,
+		"tcp://[::1]:2375":              true,
+		"ssh://user@localhost":          true,
+		"tcp://192.0.2.1:2376":          false,
+		"tcp://[2001:db8::1]:2376":      false,
+		"tcp://localhost.example:2376":  false,
+		"ssh://user@example.com":        false,
+		"tcp://localhost@192.0.2.1:237": false,
+		"://invalid":                    false,
+	}
+	for dockerHost, want := range tests {
+		t.Run(dockerHost, func(t *testing.T) {
+			assert.Equal(t, want, isLocalDaemon(dockerHost))
+		})
+	}
+}
+
 func TestPlanHasServiceContainers(t *testing.T) {
 	assert.False(t, planHasServiceContainers(nil))
 	assert.False(t, planHasServiceContainers(&model.Plan{}))

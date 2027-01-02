@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"regexp"
@@ -14,10 +15,12 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 
 	"github.com/nektos/act/pkg/common"
+	"github.com/nektos/act/pkg/container"
 	"github.com/nektos/act/pkg/exprparser"
 	"github.com/nektos/act/pkg/model"
 
 	log "github.com/sirupsen/logrus"
+	logrustest "github.com/sirupsen/logrus/hooks/test"
 	assert "github.com/stretchr/testify/assert"
 	yaml "gopkg.in/yaml.v3"
 )
@@ -742,6 +745,98 @@ func TestSetRuntimeVariablesWithRunID(t *testing.T) {
 	gotRunID, err := common.ValidateAuthorizationToken(rc.Config.ArtifactServerAuthKey, req)
 	assert.NoError(t, err)
 	assert.Equal(t, int64(45), gotRunID)
+}
+
+func TestWithGithubEnvServerURLs(t *testing.T) {
+	const (
+		hostCache      = "http://127.0.0.1:1234/token/"
+		containerCache = "http://host.docker.internal:1234/token/"
+	)
+	tests := []struct {
+		name          string
+		hostEnv       bool
+		artifactAlias string
+		cacheAlias    string
+		cacheURL      string
+		wantArtifact  string
+		wantCache     string
+	}{
+		{"container with alias", false, "host.docker.internal", containerCache, hostCache, "http://host.docker.internal:8000/", containerCache},
+		{"container without alias", false, "", "", hostCache, "http://127.0.0.1:8000/", hostCache},
+		{"self-hosted with alias", true, "host.docker.internal", containerCache, hostCache, "http://127.0.0.1:8000/", hostCache},
+		{"workflow sets its own cache url", false, "host.docker.internal", containerCache, "http://cache.example.com/", "http://host.docker.internal:8000/", "http://cache.example.com/"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("ACTIONS_RUNTIME_URL", "")
+			rc := createIfTestRunContext(map[string]*model.Job{
+				"job1": createJob(t, "runs-on: ubuntu-latest", ""),
+			})
+			if tt.hostEnv {
+				rc.JobContainer = &container.HostEnvironment{}
+			}
+			rc.Config.Env = map[string]string{"ACTIONS_CACHE_URL": hostCache}
+			rc.Config.ArtifactServerPath = t.TempDir()
+			rc.Config.ArtifactServerAddr = "127.0.0.1"
+			rc.Config.ArtifactServerPort = "8000"
+			rc.Config.ArtifactServerAuthKey = []byte("artifact server auth key")
+			rc.Config.ContainerArtifactServerAddr = tt.artifactAlias
+			rc.Config.ContainerCacheURL = tt.cacheAlias
+
+			check := func(ctx context.Context, t *testing.T, rc *RunContext) {
+				env := rc.withGithubEnv(ctx, &model.GithubContext{}, map[string]string{"ACTIONS_CACHE_URL": tt.cacheURL})
+				assert.Equal(t, tt.wantArtifact, env["ACTIONS_RUNTIME_URL"])
+				assert.Equal(t, tt.wantArtifact, env["ACTIONS_RESULTS_URL"])
+				assert.Equal(t, tt.wantCache, env["ACTIONS_CACHE_URL"])
+			}
+			check(context.Background(), t, rc)
+
+			t.Run("composite action", func(t *testing.T) {
+				logger, hook := logrustest.NewNullLogger()
+				ctx := common.WithLogger(context.Background(), logger)
+				step := &stepActionLocal{RunContext: rc, Step: &model.Step{}, action: &model.Action{}, env: map[string]string{}}
+				check(ctx, t, newCompositeRunContext(ctx, rc, step, ""))
+				for _, entry := range hook.AllEntries() {
+					assert.NotContains(t, entry.Message, "'runs-on' key not defined")
+				}
+			})
+		})
+	}
+}
+
+func TestUseContainerServerURLs(t *testing.T) {
+	rc := &RunContext{Config: &Config{
+		ArtifactServerAddr:          "127.0.0.1",
+		ArtifactServerPort:          "8000",
+		ContainerArtifactServerAddr: "host.docker.internal",
+		ContainerCacheURL:           "http://host.docker.internal:1234/token/",
+		Env:                         map[string]string{"ACTIONS_CACHE_URL": "http://127.0.0.1:1234/token/"},
+	}}
+
+	// A Docker action in a self-hosted job starts from the host's URLs.
+	env := map[string]string{
+		"ACTIONS_RUNTIME_URL": "http://127.0.0.1:8000/",
+		"ACTIONS_RESULTS_URL": "http://127.0.0.1:8000/",
+		"ACTIONS_CACHE_URL":   "http://127.0.0.1:1234/token/",
+	}
+	want := map[string]string{
+		"ACTIONS_RUNTIME_URL": "http://host.docker.internal:8000/",
+		"ACTIONS_RESULTS_URL": "http://host.docker.internal:8000/",
+		"ACTIONS_CACHE_URL":   "http://host.docker.internal:1234/token/",
+	}
+	rc.useContainerServerURLs(env)
+	assert.Equal(t, want, env)
+	rc.useContainerServerURLs(env)
+	assert.Equal(t, want, env, "a container job's URLs stay the same")
+
+	custom := map[string]string{
+		"ACTIONS_RUNTIME_URL": "http://artifacts.example.com/",
+		"ACTIONS_RESULTS_URL": "http://artifacts.example.com/",
+		"ACTIONS_CACHE_URL":   "http://cache.example.com/",
+	}
+	env = maps.Clone(custom)
+	rc.useContainerServerURLs(env)
+	assert.Equal(t, custom, env, "URLs act did not set are kept")
 }
 
 func TestIsHostEnvUsesSharedPlatformCheck(t *testing.T) {

@@ -622,6 +622,47 @@ func TestHandler_CustomExternalURL(t *testing.T) {
 	})
 }
 
+func TestHandler_URLForHost(t *testing.T) {
+	handler, err := StartHandler(filepath.Join(t.TempDir(), "artifactcache"), "", "127.0.0.1", 0, nil)
+	require.NoError(t, err)
+	defer func() {
+		require.NoError(t, handler.Close())
+	}()
+
+	port := handler.GetActualPort()
+	aliasURL := fmt.Sprintf("http://host.docker.internal:%d/%s", port, handler.token)
+	assert.Equal(t, aliasURL, handler.URLForHost("host.docker.internal"))
+
+	base := handler.ExternalURL() + apiPath
+	key, version := "url-for-host", "c19da02a2bd7e77277f1ac29ab45c09b7d46a4ee758284e26bb3045ad11d9d20"
+	uploadCacheNormally(t, base, key, version, []byte("content"))
+
+	// archiveLocation is the download link, so it must use the host the client used.
+	archiveLocation := func(host string) string {
+		req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("%s/cache?keys=%s&version=%s", base, key, version), nil)
+		require.NoError(t, err)
+		if host != "" {
+			req.Host = host
+		}
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		require.Equal(t, 200, resp.StatusCode)
+		got := struct {
+			ArchiveLocation string `json:"archiveLocation"`
+		}{}
+		require.NoError(t, json.NewDecoder(resp.Body).Decode(&got))
+		return got.ArchiveLocation
+	}
+	assert.True(t, strings.HasPrefix(archiveLocation(""), handler.ExternalURL()+apiPath+"/artifacts/"))
+	assert.True(t, strings.HasPrefix(archiveLocation(fmt.Sprintf("host.docker.internal:%d", port)), aliasURL+apiPath+"/artifacts/"))
+
+	handler.customExternalURL = "https://cache.example.com"
+	customURL := "https://cache.example.com/" + handler.token
+	assert.Equal(t, customURL, handler.URLForHost("host.docker.internal"))
+	assert.True(t, strings.HasPrefix(archiveLocation(""), customURL+apiPath+"/artifacts/"))
+}
+
 func TestHandler_gcCache(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "artifactcache")
 	handler, err := StartHandler(dir, "", "", 0, nil)

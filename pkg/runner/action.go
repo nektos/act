@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -417,8 +418,11 @@ func newStepContainer(ctx context.Context, step step, image string, cmd []string
 		}
 		return true
 	})
+	// The action runs in a container even when the job runs on the host.
+	env := maps.Clone(*step.getEnv())
+	rc.useContainerServerURLs(env)
 	envList := make([]string, 0)
-	for k, v := range *step.getEnv() {
+	for k, v := range env {
 		envList = append(envList, fmt.Sprintf("%s=%s", k, v))
 	}
 
