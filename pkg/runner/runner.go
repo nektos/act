@@ -56,6 +56,8 @@ type Config struct {
 	ArtifactServerPath                 string                       // the path where the artifact server stores uploads
 	ArtifactServerAddr                 string                       // the address the artifact server binds to
 	ArtifactServerPort                 string                       // the port the artifact server binds to
+	ContainerArtifactServerAddr        string                       // host job containers use to reach the artifact server, when it differs from ArtifactServerAddr
+	ContainerCacheURL                  string                       // ACTIONS_CACHE_URL for job containers, when it differs from the one in Env
 	ArtifactServerAuthKey              []byte                       // key passed to artifacts.Serve; signs ACTIONS_RUNTIME_TOKEN
 	NoSkipCheckout                     bool                         // do not skip actions/checkout
 	RemoteName                         string                       // remote name in local git repo config

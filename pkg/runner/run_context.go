@@ -1124,8 +1124,14 @@ func (rc *RunContext) withGithubEnv(ctx context.Context, github *model.GithubCon
 	env["GITHUB_API_URL"] = github.APIURL
 	env["GITHUB_GRAPHQL_URL"] = github.GraphQLURL
 
+	// Check the environment itself, because IsHostEnv reads runs-on from the job
+	// and the steps of a composite action have a job without one.
+	_, hostEnv := rc.JobContainer.(*container.HostEnvironment)
 	if rc.Config.ArtifactServerPath != "" {
 		setActionRuntimeVars(rc, env)
+	}
+	if !hostEnv {
+		rc.useContainerServerURLs(env)
 	}
 
 	for _, platformName := range rc.runsOnPlatformNames(ctx) {
@@ -1143,10 +1149,31 @@ func (rc *RunContext) withGithubEnv(ctx context.Context, github *model.GithubCon
 	return env
 }
 
+// artifactServerURL is the artifact server's URL when reached through addr.
+func (rc *RunContext) artifactServerURL(addr string) string {
+	return fmt.Sprintf("http://%s:%s/", addr, rc.Config.ArtifactServerPort)
+}
+
+// useContainerServerURLs replaces the artifact and cache server URLs in env with
+// the ones containers can reach, when those differ. It only replaces act's own
+// URLs, so a workflow or the process environment can still set others.
+func (rc *RunContext) useContainerServerURLs(env map[string]string) {
+	if addr := rc.Config.ContainerArtifactServerAddr; addr != "" {
+		for _, key := range []string{"ACTIONS_RUNTIME_URL", "ACTIONS_RESULTS_URL"} {
+			if env[key] == rc.artifactServerURL(rc.Config.ArtifactServerAddr) {
+				env[key] = rc.artifactServerURL(addr)
+			}
+		}
+	}
+	if url := rc.Config.ContainerCacheURL; url != "" && env["ACTIONS_CACHE_URL"] == rc.Config.Env["ACTIONS_CACHE_URL"] {
+		env["ACTIONS_CACHE_URL"] = url
+	}
+}
+
 func setActionRuntimeVars(rc *RunContext, env map[string]string) {
 	actionsRuntimeURL := os.Getenv("ACTIONS_RUNTIME_URL")
 	if actionsRuntimeURL == "" {
-		actionsRuntimeURL = fmt.Sprintf("http://%s:%s/", rc.Config.ArtifactServerAddr, rc.Config.ArtifactServerPort)
+		actionsRuntimeURL = rc.artifactServerURL(rc.Config.ArtifactServerAddr)
 	}
 	env["ACTIONS_RUNTIME_URL"] = actionsRuntimeURL
 	env["ACTIONS_RESULTS_URL"] = actionsRuntimeURL

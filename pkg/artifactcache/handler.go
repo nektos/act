@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -137,6 +138,25 @@ func (h *Handler) ExternalURL() string {
 	return fmt.Sprintf("http://%s:%d/%s", h.outboundIP, h.GetActualPort(), h.token)
 }
 
+// URLForHost is ExternalURL with the host name replaced, for clients that reach
+// the server under another name. A custom external URL is returned unchanged.
+func (h *Handler) URLForHost(host string) string {
+	if h.customExternalURL != "" {
+		return h.ExternalURL()
+	}
+	return fmt.Sprintf("http://%s:%d/%s", host, h.GetActualPort(), h.token)
+}
+
+// requestURL is the base URL the client used for r, so that the links in a
+// response are reachable from wherever the request came from.
+func (h *Handler) requestURL(r *http.Request) string {
+	u, err := url.Parse("http://" + r.Host)
+	if h.customExternalURL != "" || err != nil || r.Host == "" || u.Host != r.Host {
+		return h.ExternalURL()
+	}
+	return fmt.Sprintf("http://%s/%s", r.Host, h.token)
+}
+
 func (h *Handler) Close() error {
 	if h == nil {
 		return nil
@@ -210,7 +230,7 @@ func (h *Handler) find(w http.ResponseWriter, r *http.Request, _ httprouter.Para
 	}
 	h.responseJSON(w, r, 200, map[string]any{
 		"result":          "hit",
-		"archiveLocation": fmt.Sprintf("%s%s/artifacts/%d", h.ExternalURL(), apiPath, cache.ID),
+		"archiveLocation": fmt.Sprintf("%s%s/artifacts/%d", h.requestURL(r), apiPath, cache.ID),
 		"cacheKey":        cache.Key,
 	})
 }

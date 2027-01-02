@@ -6,12 +6,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"runtime/debug"
 	"strings"
+	"time"
 
 	"github.com/AlecAivazis/survey/v2"
 	"github.com/adrg/xdg"
@@ -116,13 +119,13 @@ func createRootCommand(ctx context.Context, input *Input, version string) *cobra
 	rootCmd.PersistentFlags().StringVarP(&input.containerOptionsPolicy, "container-options-policy", "", runner.ContainerOptionsPolicyAuto, "Policy for container options and host path volumes set by workflows: auto restricts them when --container-daemon-socket is -, restrict always restricts them, allow permits them")
 	rootCmd.PersistentFlags().StringVarP(&input.githubInstance, "github-instance", "", "github.com", "GitHub instance to use. Only use this when using GitHub Enterprise Server.")
 	rootCmd.PersistentFlags().StringVarP(&input.artifactServerPath, "artifact-server-path", "", "", "Defines the path where the artifact server stores uploads and retrieves downloads from. If not specified the artifact server will not start.")
-	rootCmd.PersistentFlags().StringVarP(&input.artifactServerAddr, "artifact-server-addr", "", "127.0.0.1", "Address the artifact server binds to. When omitted, Linux host-network jobs use 127.0.0.1 and every other container network uses the outbound address.")
+	rootCmd.PersistentFlags().StringVarP(&input.artifactServerAddr, "artifact-server-addr", "", "127.0.0.1", "Address the artifact server binds to. When omitted, Linux host-network jobs use 127.0.0.1 and every other container network uses the outbound address. With Docker Desktop on Linux or WSL2, it defaults to 127.0.0.1 and job containers use host.docker.internal.")
 	rootCmd.PersistentFlags().StringVarP(&input.artifactServerPort, "artifact-server-port", "", "34567", "Defines the port where the artifact server listens.")
 	rootCmd.PersistentFlags().BoolVarP(&input.noSkipCheckout, "no-skip-checkout", "", false, "Use actions/checkout instead of copying local files into container")
 	rootCmd.PersistentFlags().BoolVarP(&input.noCacheServer, "no-cache-server", "", false, "Disable cache server")
 	rootCmd.PersistentFlags().StringVarP(&input.cacheServerPath, "cache-server-path", "", filepath.Join(CacheHomeDir, "actcache"), "Defines the path where the cache server stores caches.")
 	rootCmd.PersistentFlags().StringVarP(&input.cacheServerExternalURL, "cache-server-external-url", "", "", "Defines the external URL for if the cache server is behind a proxy. e.g.: https://act-cache-server.example.com. Be careful that there is no trailing slash.")
-	rootCmd.PersistentFlags().StringVarP(&input.cacheServerAddr, "cache-server-addr", "", common.GetOutboundIP().String(), "Defines the address to which the cache server binds.")
+	rootCmd.PersistentFlags().StringVarP(&input.cacheServerAddr, "cache-server-addr", "", common.GetOutboundIP().String(), "Defines the address to which the cache server binds. When omitted with Docker Desktop on Linux or WSL2, the server binds to 127.0.0.1 and job containers use host.docker.internal.")
 	rootCmd.PersistentFlags().Uint16VarP(&input.cacheServerPort, "cache-server-port", "", 0, "Defines the port where the artifact server listens. 0 means a randomly available port.")
 	rootCmd.PersistentFlags().StringVarP(&input.actionCachePath, "action-cache-path", "", filepath.Join(CacheHomeDir, "act"), "Defines the path where the actions get cached and host workspaces created.")
 	rootCmd.PersistentFlags().BoolVarP(&input.actionOfflineMode, "action-offline-mode", "", false, "If action contents exists, it will not be fetch and pull again. If turn on this, will turn off force pull")
@@ -603,8 +606,17 @@ func newRunCommand(ctx context.Context, input *Input) func(*cobra.Command, []str
 			return err
 		}
 
+		hostAlias := containerHostAlias(runtime.GOOS, os.Getenv("DOCKER_HOST"), func() string {
+			return dockerOperatingSystem(ctx)
+		})
+		containerArtifactAddr := ""
+		if hostAlias != "" && !cmd.Flags().Changed("artifact-server-addr") {
+			artifactAddr, containerArtifactAddr = loopbackAddr, hostAlias
+		}
+
 		// run the plan
 		config := &runner.Config{
+			ContainerArtifactServerAddr:        containerArtifactAddr,
 			Actor:                              input.actor,
 			EventName:                          eventName,
 			EventPath:                          input.EventPath(),
@@ -685,11 +697,21 @@ func newRunCommand(ctx context.Context, input *Input) func(*cobra.Command, []str
 		var cacheHandler *artifactcache.Handler
 		if !input.noCacheServer && envs[cacheURLKey] == "" {
 			var err error
-			cacheHandler, err = artifactcache.StartHandler(input.cacheServerPath, input.cacheServerExternalURL, input.cacheServerAddr, input.cacheServerPort, common.Logger(ctx))
+			cacheAddr := input.cacheServerAddr
+			containersNeedAlias := hostAlias != "" && input.cacheServerExternalURL == "" && !cmd.Flags().Changed("cache-server-addr")
+			if containersNeedAlias {
+				cacheAddr = loopbackAddr
+			}
+			cacheHandler, err = artifactcache.StartHandler(input.cacheServerPath, input.cacheServerExternalURL, cacheAddr, input.cacheServerPort, common.Logger(ctx))
 			if err != nil {
 				return err
 			}
 			envs[cacheURLKey] = cacheHandler.ExternalURL() + "/"
+			// Self-hosted jobs use the local URL in envs. Job containers can't reach it,
+			// so they get the same server under Docker Desktop's name for this machine.
+			if containersNeedAlias {
+				config.ContainerCacheURL = cacheHandler.URLForHost(hostAlias) + "/"
+			}
 		}
 
 		ctx = common.WithDryrun(ctx, input.dryrun)
@@ -714,6 +736,52 @@ func newRunCommand(ctx context.Context, input *Input) func(*cobra.Command, []str
 		}
 		return plannerErr
 	}
+}
+
+const loopbackAddr = "127.0.0.1"
+
+// containerHostAlias returns the name job containers must use to reach servers
+// on this machine, or "" when they can use its own addresses. dockerHost is the
+// daemon endpoint, and dockerOS reports the operating system name from that
+// daemon, or "" if it is unreachable.
+//
+// Docker Desktop on Linux, including under WSL2, runs containers in a separate
+// network environment. There, neither the loopback nor the outbound address
+// leads back here, even with the host network, but Docker Desktop forwards
+// host.docker.internal to this machine's loopback interface. That only holds for
+// a local daemon: on a remote one, the name leads to the remote machine.
+func containerHostAlias(goos, dockerHost string, dockerOS func() string) string {
+	if goos == "linux" && isLocalDaemon(dockerHost) && dockerOS() == "Docker Desktop" {
+		return "host.docker.internal"
+	}
+	return ""
+}
+
+// isLocalDaemon reports whether dockerHost is the default endpoint, a unix socket
+// or a loopback address. A loopback address can also be a tunnel to another
+// machine, which cannot be detected here; setting the address flags covers that.
+func isLocalDaemon(dockerHost string) bool {
+	if dockerHost == "" {
+		return true
+	}
+	u, err := url.Parse(dockerHost)
+	if err != nil {
+		return false
+	}
+	return u.Scheme == "unix" || u.Hostname() == "localhost" || net.ParseIP(u.Hostname()).IsLoopback()
+}
+
+// dockerOperatingSystem returns the operating system name from the Docker daemon,
+// or "" if the daemon does not answer in time. Self-hosted jobs can run without
+// Docker, so a missing or stuck daemon must not fail or block the run.
+func dockerOperatingSystem(ctx context.Context) string {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	info, err := container.GetHostInfo(ctx)
+	if err != nil {
+		log.Debugf("could not detect Docker Desktop, using the default server addresses: %v", err)
+	}
+	return info.OperatingSystem
 }
 
 func prepareArtifactServer(cmd *cobra.Command, input *Input, plan *model.Plan) (string, []byte, error) {
