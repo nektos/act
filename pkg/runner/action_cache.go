@@ -234,7 +234,9 @@ func actionCacheCopyFileOrDir(ctx context.Context, cleanIncludePrefix string, t 
 	if err != nil {
 		return err
 	}
-	defer reader.Close()
 	_, err = io.Copy(tw, reader)
+	if closeErr := reader.Close(); err == nil && closeErr != nil {
+		err = fmt.Errorf("close blob %s: %w", f.Name, closeErr)
+	}
 	return err
 }
