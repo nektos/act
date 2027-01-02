@@ -173,7 +173,7 @@ func (runner *runnerImpl) NewPlanExecutor(plan *model.Plan) common.Executor {
 
 				m, err := job.GetMatrixes()
 				if err != nil {
-					return err
+					return fmt.Errorf("workflow %q, job %q: %w", run.Workflow.File, run.JobID, err)
 				}
 				log.Debugf("Job Matrices: %v", m)
 				log.Debugf("Runner Matrices: %v", runner.config.Matrix)

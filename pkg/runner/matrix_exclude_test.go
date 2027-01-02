@@ -27,5 +27,5 @@ func TestMatrixExcludeUnknownKeyFailsTheRun(t *testing.T) {
 	require.NoError(t, err)
 
 	err = r.NewPlanExecutor(plan)(context.Background())
-	assert.EqualError(t, err, `the workflow is not valid. Matrix exclude key "node" does not match any key within the matrix`)
+	assert.EqualError(t, err, `workflow "push.yml", job "test": the workflow is not valid. Matrix exclude key "node" does not match any key within the matrix`)
 }
