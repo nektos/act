@@ -207,6 +207,14 @@ func (impl *interperterImpl) evaluateIndexAccess(indexAccessNode *actionlint.Ind
 	case reflect.String:
 		return impl.getPropertyValue(leftValue, rightValue.String())
 
+	case reflect.Float64:
+		// fromJSON returns numbers as float64. The runner floors non-negative indices.
+		index := rightValue.Float()
+		if leftValue.Kind() == reflect.Slice && index >= 0 && index < float64(leftValue.Len()) {
+			return leftValue.Index(int(index)).Interface(), nil
+		}
+		return nil, nil
+
 	case reflect.Int:
 		switch leftValue.Kind() {
 		case reflect.Slice:
