@@ -65,6 +65,20 @@ func TestSetOutput(t *testing.T) {
 	a.Equal("percent2%\ntest", rc.StepResults["my-step"].Outputs["x:,\n%\r:"])
 }
 
+func TestUnescapeCommandSinglePass(t *testing.T) {
+	a := assert.New(t)
+	for range 50 {
+		a.Equal("%0A", unescapeCommandData("%250A"))
+		a.Equal("%0D", unescapeCommandData("%250D"))
+		a.Equal("%25", unescapeCommandData("%2525"))
+		a.Equal("%0A", unescapeCommandProperty("%250A"))
+		a.Equal("%0D", unescapeCommandProperty("%250D"))
+		a.Equal("%3A", unescapeCommandProperty("%253A"))
+		a.Equal("%2C", unescapeCommandProperty("%252C"))
+		a.Equal("%25", unescapeCommandProperty("%2525"))
+	}
+}
+
 func TestAddpath(t *testing.T) {
 	a := assert.New(t)
 	ctx := context.Background()
