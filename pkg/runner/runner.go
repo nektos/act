@@ -171,14 +171,13 @@ func (runner *runnerImpl) NewPlanExecutor(plan *model.Plan) common.Executor {
 					}
 				}
 
-				var matrixes []map[string]interface{}
-				if m, err := job.GetMatrixes(); err != nil {
-					log.Errorf("Error while get job's matrix: %v", err)
-				} else {
-					log.Debugf("Job Matrices: %v", m)
-					log.Debugf("Runner Matrices: %v", runner.config.Matrix)
-					matrixes = selectMatrixes(m, runner.config.Matrix)
+				m, err := job.GetMatrixes()
+				if err != nil {
+					return fmt.Errorf("workflow %q, job %q: %w", run.Workflow.File, run.JobID, err)
 				}
+				log.Debugf("Job Matrices: %v", m)
+				log.Debugf("Runner Matrices: %v", runner.config.Matrix)
+				matrixes := selectMatrixes(m, runner.config.Matrix)
 				log.Debugf("Final matrix after applying user inclusions '%v'", matrixes)
 
 				maxParallel := 4
